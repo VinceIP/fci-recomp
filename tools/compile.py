@@ -109,6 +109,8 @@ GEN_OPT = "-O2"  # the generated C: clang compiles it at -O2 about as fast as at
 #  override: instructions the lifter cannot express (privileged CPU state); src/fci_cpu.c implements them
 #  prehook: fci_prehook_<va>() runs, then the unchanged lifted body
 #  gate: fci_gate_<va>() runs first; nonzero means it returned for the function and the body is skipped
+#  site: ("site", why, [[old, new], ...], [prototype, ...]): each old text, found exactly once in the body,
+#   is rewritten (one instruction's operand, say, to a host function); a text not found fails the build
 # The map editor's and other games' replacements come from their image profiles (data/ige.profile.json,
 # data/<title>/*.profile.json). There a third element names the runtime's hook by the address it was written
 # for, when it is the same function in another executable: ["prehook", "why", "001F6C00"] calls
@@ -201,6 +203,13 @@ REPLACE = {
         "pak name→hash: logs the looked-up name for RECOMP_FCI_PAK_LOG, paired with the "
         "following .dat read by tools/pak_pairs.py (fci_disk.c)",
     ),
+    "sub_0029EBD0": (
+        "prehook",
+        "the CRT vsprintf wrapper the engine routes every log line through (buffer, format, variadic "
+        "args): mirror the log-looking ones to stderr for RECOMP_FCI_GAME_LOG; the Lua script-error "
+        "handler (stack traceback:) calls the same wrapper, so script errors come through too. "
+        "Evolution's is 0039CBB5 (data/evolution/default.profile.json) (fci_game_log.c)",
+    ),
     "sub_0014EFF0": (
         "gate",
         "main menu action handler: logs the action hash for RECOMP_FCI_MENU_LOG; "
@@ -215,6 +224,16 @@ REPLACE = {
         "gate",
         "the profile screen's buttons (eax event, ecx screen; ret): the added GRAPHICS button opens Controller "
         "Options showing the display and graphics page (fci_settings_menu.c)",
+    ),
+    "sub_0005C3A0": (
+        "prehook",
+        "the player's screen-effect update (eax holds the system at +0x1148): with gfx-damage-blur on, sets "
+        "006DB634, the gate retail left on the prototype's g_use_blur_texture blur (fci_blur_texture.c)",
+    ),
+    "sub_0008C370": (
+        "gate",
+        "the player draw (ecx the player; ret 8): with gfx-player-shadow on, sets the shadow-map caster flag the "
+        "prototype set, and draws a first-person player's body in the shadow pass (fci_player_shadow.c)",
     ),
     "sub_00056320": (
         "gate",
@@ -256,6 +275,82 @@ REPLACE = {
     "sub_00148170": (
         "prehook",
         "MP pause menu action handler: logs the action hash for RECOMP_FCI_MENU_LOG (fci_menu.c)",
+    ),
+    "sub_0024BB80": (
+        "site",
+        "the detail grass slot table (+0x104, 256 vertex buffers the sectors reuse), made: "
+        "gfx-grass-distance moves it to a block of 2048 (fci_grass.c)",
+        [
+            ["    esi = ebp + 0x104;\n", "    esi = fci_grass_slots_init(ebp) + 0x104;\n"],
+            ["    ebx = 0x100;\n", "    ebx = fci_grass_slot_count(ebp);\n"],
+        ],
+        ["uint32_t fci_grass_slots_init(uint32_t renderer);", "uint32_t fci_grass_slot_count(uint32_t renderer);"],
+    ),
+    "sub_0024C040": (
+        "site",
+        "the detail grass slot table, freed: wherever fci_grass.c put it (and its buffers cleared)",
+        [
+            ["    esi = ebx + 0x108;\n", "    esi = fci_grass_slots(ebx) + 0x108;\n"],
+            ["    MEM32(esp + 0x10) = 0x100;\n", "    MEM32(esp + 0x10) = fci_grass_slot_count(ebx);\n"],
+            ["    ecx = 0x100;\n", "    ecx = fci_grass_slot_count(ebx);\n"],
+        ],
+        ["uint32_t fci_grass_slots(uint32_t renderer);", "uint32_t fci_grass_slot_count(uint32_t renderer);"],
+    ),
+    "sub_0024C1A0": (
+        "site",
+        "the detail grass emitter: the sectors a frame may draw (+0xFC, 128) and the slot search, with "
+        "gfx-grass-distance's larger budget (fci_grass.c)",
+        [
+            [
+                "    _fa = (uint32_t)(MEM32(ebp + 0xFC)) & 0xFFFFFFFFu; _fb = (uint32_t)(0x80) & 0xFFFFFFFFu;",
+                "    _fa = (uint32_t)(MEM32(ebp + 0xFC)) & 0xFFFFFFFFu; _fb = fci_grass_sectors(ebp);",
+            ],
+            [
+                "    esi = ebp + 0x10C;\n",
+                "    eax = fci_grass_slot_start(ebp, MEM32(ebx + 0x48));\n"
+                "    esi = fci_grass_slots(ebp) + 0x10C + eax * 12;\n",
+            ],
+            [
+                "    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0x100) & 0xFFFFFFFFu;",
+                "    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = fci_grass_slot_count(ebp);",
+            ],
+            ["    ecx = ebp + edx * 4;\n", "    ecx = fci_grass_slots(ebp) + edx * 4;\n"],
+            ["    eax = MEM32(ebp + eax * 4);\n", "    eax = MEM32(fci_grass_slots(ebp) + eax * 4);\n"],
+        ],
+        [
+            "uint32_t fci_grass_sectors(uint32_t renderer);",
+            "uint32_t fci_grass_slots(uint32_t renderer);",
+            "uint32_t fci_grass_slot_count(uint32_t renderer);",
+            "uint32_t fci_grass_slot_start(uint32_t renderer, uint32_t key);",
+        ],
+    ),
+    "sub_0047E470": (
+        "site",
+        "the detail grass draw culls sectors past the environment's DetailGrass.ViewDistance (+0xA80, read in the "
+        "block at 0047E4A9): gfx-grass-distance, when set, is the distance used (fci_grass.c)",
+        [
+            [
+                "    xmm6 = XMM_SCALAR(MEMF(edi + 0xA80)); /* movss */",
+                "    xmm6 = XMM_SCALAR(fci_grass_view_distance(MEMF(edi + 0xA80))); /* movss, gfx-grass-distance */",
+            ]
+        ],
+        ["float fci_grass_view_distance(float level);"],
+    ),
+    "sub_004768A0": (
+        "site",
+        "the terrain sector pass: each sector's byte from the level's streaming table (bit 0 requests the full "
+        "sector) goes through fci_terrain_sector_gate, which adds bit 0 within gfx-terrain-distance (fci_terrain.c; "
+        "esi the sector, [esp+0x14] the camera's; re/notes/TERRAIN-DISTANCE.md)",
+        [
+            [
+                "    SET_LO8(ebx, MEM8(edx + ecx));",
+                "    SET_LO8(ebx, fci_terrain_sector_gate("
+                "(int32_t)(MEM32(esi + 0x60) - MEM32(MEM32(esp + 0x14) + 0x60)), "
+                "(int32_t)(MEM32(esi + 0x64) - MEM32(MEM32(esp + 0x14) + 0x64)), "
+                "MEM8(edx + ecx))); /* gfx-terrain-distance */",
+            ]
+        ],
+        ["uint8_t fci_terrain_sector_gate(int32_t dx, int32_t dy, uint8_t flags);"],
     ),
 }
 
@@ -423,6 +518,17 @@ def replace_bodies(source, work, record, prefix=""):
         kind = REPLACE[name][0]
         head = b"\nvoid " + name.encode() + b"(void)\n{"
         n = name.encode()
+        if kind == "site":
+            start = text.index(head)
+            end = text.index(b"\n}\n", start)
+            body = text[start:end]
+            for old, new in REPLACE[name][2]:
+                if body.count(old.encode()) != 1:
+                    raise ValueError(f"{name}: site text found {body.count(old.encode())} times: {old!r}")
+                body = body.replace(old.encode(), new.encode())
+            text = text[:start] + body + text[end:]
+            protos += [p.encode() for p in REPLACE[name][3]]
+            continue
         hook = REPLACE[name][2].encode() if len(REPLACE[name]) > 2 else n[4:]
         if kind == "prehook":
             text = text.replace(head, b"\nvoid " + n + b"_fci_body(void)\n{", 1)

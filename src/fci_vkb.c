@@ -56,8 +56,9 @@ enum { EV_DELETE = 0x10000, EV_ACCEPT, EV_BACK };
 
 typedef void (*recomp_func_t)(void);
 extern recomp_func_t recomp_lookup(uint32_t va);
-int guest_ok(uint32_t va, uint32_t len); /* fci_menu.c */
-void fci_input_typed(void);              /* fci_input.c */
+int guest_ok(uint32_t va, uint32_t len);       /* fci_menu.c */
+void fci_input_typed(void);                    /* fci_input.c */
+void fci_record_vkb(char kind, unsigned code); /* fci_record.c: typing replays too */
 
 static volatile LONG
         s_open; /* the keyboard is open and has focus (game thread writes, window thread reads) */
@@ -110,6 +111,7 @@ int fci_vkb_key(int vk)
 {
     if (!s_open || (vk >= VK_F1 && vk <= VK_F24))
         return 0;
+    fci_record_vkb('v', (unsigned)vk);
     if (vk == VK_BACK)
         push(EV_DELETE);
     else if (vk == VK_RETURN)
@@ -126,8 +128,10 @@ int fci_vkb_typing(void) { return s_open != 0; }
 /* window thread: a typed character (WM_CHAR) */
 void fci_vkb_char(unsigned c)
 {
-    if (s_open && typable(c))
+    if (s_open && typable(c)) {
+        fci_record_vkb('c', c);
         push(c);
+    }
 }
 
 /* the call frame, below the caller's stack: [return address][argument], then room for a string at +0x10;

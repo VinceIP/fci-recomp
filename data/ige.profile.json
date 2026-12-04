@@ -34,6 +34,114 @@
       "prehook",
       "the pad poll (pad handles at this+0x248, XInputGetState 005A95A2 at 000614BC, one caller 000616B1), the game's Input_PollPads: counts polls for RECOMP_FCI_STATUS and runs the keyboard typing each frame (fci_vkb.c)",
       "001F6C00"
+    ],
+    "sub_00504739": [
+      "prehook",
+      "the shared perspective matrix builder (param2 = vertical FOV in radians, at g_esp+8; the 4x4 out at param1), the game's 005514C9 by masked bytes (148 B, 54 insns, same fsincos/fdivr body; 3 callers, the camera build among them): display-aspect scales the aspect; display-fov scales the fovy, because the editor's camera build is not the game's (fci_fov.c)",
+      "005514C9"
+    ],
+    "sub_0014D930": [
+      "site",
+      "the detail grass draw culls sectors past the environment's DetailGrass.ViewDistance (+0xA80, read through its getter sub_000C1610 from the environment at 006497B0): gfx-grass-distance, when set, is the distance used (fci_grass.c); the game's 0047E470",
+      [
+        [
+          "    MEMF(esp + 0x14) = (float)fp_top(); /* fst */",
+          "    fp_top() = fci_grass_view_distance((float)fp_top()); MEMF(esp + 0x14) = (float)fp_top(); /* fst, gfx-grass-distance: the next fmul squares the top by this copy, so both change */"
+        ]
+      ],
+      [
+        "float fci_grass_view_distance(float level);"
+      ]
+    ],
+    "sub_003243A0": [
+      "site",
+      "the detail grass slot table, buffers cleared: wherever fci_grass_slots.c put it; the game's 0024C040 (its clearing loop)",
+      [
+        [
+          "    eax = ecx + 0x108;\n",
+          "    eax = fci_grass_slots(ecx) + 0x108;\n"
+        ],
+        [
+          "    ecx = 0x100;\n",
+          "    ecx = fci_grass_slot_count(ecx);\n"
+        ]
+      ],
+      [
+        "uint32_t fci_grass_slots(uint32_t renderer);",
+        "uint32_t fci_grass_slot_count(uint32_t renderer);"
+      ]
+    ],
+    "sub_003246E0": [
+      "site",
+      "the detail grass slot table (+0x104, 256 vertex buffers the sectors reuse), made: gfx-grass-distance moves it to a block of 2048 (fci_grass_slots.c); the game's 0024BB80",
+      [
+        [
+          "    esi = ebp + 0x104;\n",
+          "    esi = fci_grass_slots_init(ebp) + 0x104;\n"
+        ],
+        [
+          "    MEM32(esp + 0x64) = 0x100;\n",
+          "    MEM32(esp + 0x64) = fci_grass_slot_count(ebp);\n"
+        ]
+      ],
+      [
+        "uint32_t fci_grass_slots_init(uint32_t renderer);",
+        "uint32_t fci_grass_slot_count(uint32_t renderer);"
+      ]
+    ],
+    "sub_00324400": [
+      "site",
+      "the detail grass slot table, freed and cleared: wherever fci_grass_slots.c put it; the game's 0024C040",
+      [
+        [
+          "    ebp = esi + 0x108;\n",
+          "    ebp = fci_grass_slots(esi) + 0x108;\n"
+        ],
+        [
+          "    MEM32(esp + 0x10) = 0x100;\n",
+          "    MEM32(esp + 0x10) = fci_grass_slot_count(esi);\n"
+        ],
+        [
+          "    ecx = 0x100;\n",
+          "    ecx = fci_grass_slot_count(esi);\n"
+        ]
+      ],
+      [
+        "uint32_t fci_grass_slots(uint32_t renderer);",
+        "uint32_t fci_grass_slot_count(uint32_t renderer);"
+      ]
+    ],
+    "sub_00324B00": [
+      "site",
+      "the detail grass emitter: the sectors a frame may draw (+0xFC, 128) and the slot search, with gfx-grass-distance's larger budget (fci_grass_slots.c); the game's 0024C1A0",
+      [
+        [
+          "    _fa = (uint32_t)(MEM32(edi + 0xFC)) & 0xFFFFFFFFu; _fb = (uint32_t)(0x80) & 0xFFFFFFFFu;",
+          "    _fa = (uint32_t)(MEM32(edi + 0xFC)) & 0xFFFFFFFFu; _fb = fci_grass_sectors(edi);"
+        ],
+        [
+          "    ecx = edi + 0x10C;\n",
+          "    eax = fci_grass_slot_start(edi, MEM32(ebp + 0x48));\n    ecx = fci_grass_slots(edi) + 0x10C + eax * 12;\n"
+        ],
+        [
+          "    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0x100) & 0xFFFFFFFFu;",
+          "    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = fci_grass_slot_count(edi);"
+        ],
+        [
+          "    ecx = edi + ecx * 4;\n",
+          "    ecx = fci_grass_slots(edi) + ecx * 4;\n"
+        ],
+        [
+          "    eax = MEM32(edi + eax * 4);\n",
+          "    eax = MEM32(fci_grass_slots(edi) + eax * 4);\n"
+        ]
+      ],
+      [
+        "uint32_t fci_grass_sectors(uint32_t renderer);",
+        "uint32_t fci_grass_slots(uint32_t renderer);",
+        "uint32_t fci_grass_slot_count(uint32_t renderer);",
+        "uint32_t fci_grass_slot_start(uint32_t renderer, uint32_t key);"
+      ]
     ]
   },
   "evidence": "descriptor helper: the original 37 bytes compared (hash and masked) with the game's 004B03B4; allocator and push buffer pins verified independently.",

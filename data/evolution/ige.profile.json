@@ -27,6 +27,11 @@
       "the pad poll (pad handles at this+0x248, XInputGetState 005CFB02 at 0009BFBC, one caller 0009C1A1), the game's Input_PollPads: counts polls for RECOMP_FCI_STATUS and runs the keyboard typing each frame (fci_vkb.c)",
       "001F6C00"
     ],
+    "sub_0053FF79": [
+      "prehook",
+      "the shared perspective matrix builder (param2 = vertical FOV in radians, at g_esp+8; the 4x4 out at param1), the game's 004048C9 by masked bytes (148 B, 54 insns, same fsincos/fdivr body; 3 callers, the camera build among them): display-aspect scales the aspect; display-fov scales the fovy, because the editor's camera build is not the game's (fci_fov.c)",
+      "005514C9"
+    ],
     "sub_000F10A0": [
       "prehook",
       "the on-screen keyboard's open (ecx keyboard, Save Map's name and description; called with ecx = [0x67863C] at 00049682), as the game's 0010B500: typing starts (fci_vkb.c)",
@@ -36,6 +41,201 @@
       "prehook",
       "the on-screen keyboard's close (clears the callback at +0x58), as the game's 0010B5E0: typing stops (fci_vkb.c)",
       "0010B5E0"
+    ],
+    "sub_0007B310": [
+      "gate",
+      "placed-vehicle push, limited to 8 (cmp 8, jae); Predator's editor allows 12 (ige.pe 82104384) and Fishing Village has 12: the limit becomes 12 (fci_editor_limits.c)"
+    ],
+    "sub_0007B370": [
+      "gate",
+      "zipline anchor push, limited to 8; Predator allows 16 (ige.pe 82104770) and loading pairs every zipline.dat point with an anchor (sub_0007B590 -> sub_00077960, null past the limit): the limit becomes 16 (fci_editor_limits.c)"
+    ],
+    "sub_0007B3E0": [
+      "gate",
+      "ladder push (after its test sub_00076420), limited to 16; Predator allows 32 (ige.pe 82104480): the limit becomes 32 (fci_editor_limits.c)"
+    ],
+    "sub_00076EA0": [
+      "gate",
+      "'room for another vehicle' (count < 8) for the place tool: Predator's 12 (fci_editor_limits.c)"
+    ],
+    "sub_000644F0": [
+      "gate",
+      "'no more ladders' (count >= 16) for the place tool: Predator's 32 (fci_editor_limits.c)"
+    ],
+    "sub_00064EF0": [
+      "gate",
+      "'no more zipline anchors' (count >= 8) for the place tool: Predator's 16 (fci_editor_limits.c)"
+    ],
+    "sub_00076F90": [
+      "gate",
+      "'room for another mounted weapon' (count < 6) for the place tool: Predator's 12 (ige.pe 820E8B3C); loading does not limit them (fci_editor_limits.c)"
+    ],
+    "sub_001DE490": [
+      "site",
+      "the editor's farcryed.dat open (pak in edi, stored at this+0x74; callers sub_001DE580 and the map loader sub_001099C0): the shipped level paks open beside it so a map can use one as its template (fci_stock_templates_mount)",
+      [
+        [
+          "    MEM32(esi + 0x74) = edi;\n",
+          "    MEM32(esi + 0x74) = edi;\n    fci_stock_templates_mount();\n"
+        ]
+      ],
+      [
+        "void fci_stock_templates_mount(void);"
+      ]
+    ],
+    "sub_00089160": [
+      "site",
+      "the new-map template name: MET_ + biome word (table 0x64C158) + _ + brush-set word (0x64C168), into the std::string at esi; RECOMP_FCI_NEW_MAP_TEMPLATE replaces it (fci_new_map_template)",
+      [
+        [
+          "loc_000892AB: ;\n    ecx = MEM32(esp + 0x40);\n    eax = esi;\n",
+          "loc_000892AB: ;\n    fci_new_map_template(esi);\n    ecx = MEM32(esp + 0x40);\n    eax = esi;\n"
+        ]
+      ],
+      [
+        "void fci_new_map_template(uint32_t name_string);"
+      ]
+    ],
+    "sub_0007AB40": [
+      "site",
+      "the template loader: opens levels\\<template>\\<template>.dat (pak in ebp), reads mission_sunrise/daytime/sunset/nightime.xml from the current archive, then sets it current (sub_00180D30) and closes it (sub_00181030); a stock pak opened beside farcryed.dat is made current instead and stays open (fci_template_opened, fci_template_closing)",
+      [
+        [
+          "loc_0007ABB3: ;\n    ebp = eax;\n",
+          "loc_0007ABB3: ;\n    ebp = eax;\n    fci_template_opened(ebp);\n"
+        ],
+        [
+          "loc_0007AD8D: ;\n    PUSH32(esp, ebp);\n",
+          "loc_0007AD8D: ;\n    if (fci_template_closing(ebp)) goto loc_0007ADA7;\n    PUSH32(esp, ebp);\n"
+        ]
+      ],
+      [
+        "void fci_template_opened(uint32_t pak);",
+        "int fci_template_closing(uint32_t pak);"
+      ]
+    ],
+    "sub_00088F60": [
+      "gate",
+      "the editor's biome test (std::string *level): strstr(level, \"MET_Beach\") picks the terrain paint textures; a stock level opened beside farcryed.dat answers by its own terrain textures (fci_disk.c)",
+      "00088F60"
+    ],
+    "sub_00088F90": [
+      "gate",
+      "the editor's biome test (std::string *level): strstr(level, \"MET_Jungle\") picks the terrain paint textures; a stock level opened beside farcryed.dat answers by its own terrain textures (fci_disk.c)",
+      "00088F90"
+    ],
+    "sub_00088FC0": [
+      "gate",
+      "the editor's biome test (std::string *level): strstr(level, \"MET_Swamp\") picks the terrain paint textures; a stock level opened beside farcryed.dat answers by its own terrain textures (fci_disk.c)",
+      "00088FC0"
+    ],
+    "sub_00088FF0": [
+      "gate",
+      "the editor's biome test (std::string *level): strstr(level, \"MET_Forest\") picks the terrain paint textures; a stock level opened beside farcryed.dat answers by its own terrain textures (fci_disk.c)",
+      "00088FF0"
+    ],
+    "sub_0018EE30": [
+      "site",
+      "the detail grass draw culls sectors past the environment's DetailGrass.ViewDistance (+0xA80, read through its getter sub_000FD1E0 from the environment at 00676DB4): gfx-grass-distance, when set, is the distance used (fci_grass.c); the game's 00340880",
+      [
+        [
+          "    MEMF(esp + 0x14) = (float)fp_top(); /* fst */",
+          "    fp_top() = fci_grass_view_distance((float)fp_top()); MEMF(esp + 0x14) = (float)fp_top(); /* fst, gfx-grass-distance: the next fmul squares the top by this copy, so both change */"
+        ]
+      ],
+      [
+        "float fci_grass_view_distance(float level);"
+      ]
+    ],
+    "sub_00373BD0": [
+      "site",
+      "the detail grass slot table, buffers cleared: wherever fci_grass_slots.c put it; the game's 001B57EF",
+      [
+        [
+          "    eax = ecx + 0x108;\n",
+          "    eax = fci_grass_slots(ecx) + 0x108;\n"
+        ],
+        [
+          "    ecx = 0x100;\n",
+          "    ecx = fci_grass_slot_count(ecx);\n"
+        ]
+      ],
+      [
+        "uint32_t fci_grass_slots(uint32_t renderer);",
+        "uint32_t fci_grass_slot_count(uint32_t renderer);"
+      ]
+    ],
+    "sub_00373C20": [
+      "site",
+      "the detail grass slot table (+0x104, 256 vertex buffers the sectors reuse), made: gfx-grass-distance moves it to a block of 2048 (fci_grass_slots.c); the game's 001B5346",
+      [
+        [
+          "    edi = esi + 0x104;\n",
+          "    edi = fci_grass_slots_init(esi) + 0x104;\n"
+        ],
+        [
+          "    MEM32(esp + 0x18) = 0x100;\n",
+          "    MEM32(esp + 0x18) = fci_grass_slot_count(esi);\n"
+        ]
+      ],
+      [
+        "uint32_t fci_grass_slots_init(uint32_t renderer);",
+        "uint32_t fci_grass_slot_count(uint32_t renderer);"
+      ]
+    ],
+    "sub_00373D10": [
+      "site",
+      "the detail grass slot table, freed and cleared: wherever fci_grass_slots.c put it; the game's 001B5735",
+      [
+        [
+          "    ebp = esi + 0x108;\n",
+          "    ebp = fci_grass_slots(esi) + 0x108;\n"
+        ],
+        [
+          "    MEM32(esp + 0x10) = 0x100;\n",
+          "    MEM32(esp + 0x10) = fci_grass_slot_count(esi);\n"
+        ],
+        [
+          "    ecx = 0x100;\n",
+          "    ecx = fci_grass_slot_count(esi);\n"
+        ]
+      ],
+      [
+        "uint32_t fci_grass_slots(uint32_t renderer);",
+        "uint32_t fci_grass_slot_count(uint32_t renderer);"
+      ]
+    ],
+    "sub_00374350": [
+      "site",
+      "the detail grass emitter: the sectors a frame may draw (+0xFC, 128) and the slot search, with gfx-grass-distance's larger budget (fci_grass_slots.c); the game's 001B581C",
+      [
+        [
+          "    _fa = (uint32_t)(MEM32(edi + 0xFC)) & 0xFFFFFFFFu; _fb = (uint32_t)(0x80) & 0xFFFFFFFFu;",
+          "    _fa = (uint32_t)(MEM32(edi + 0xFC)) & 0xFFFFFFFFu; _fb = fci_grass_sectors(edi);"
+        ],
+        [
+          "    ecx = edi + 0x10C;\n",
+          "    eax = fci_grass_slot_start(edi, MEM32(ebp + 0x48));\n    ecx = fci_grass_slots(edi) + 0x10C + eax * 12;\n"
+        ],
+        [
+          "    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0x100) & 0xFFFFFFFFu;",
+          "    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = fci_grass_slot_count(edi);"
+        ],
+        [
+          "    ecx = edi + ecx * 4;\n",
+          "    ecx = fci_grass_slots(edi) + ecx * 4;\n"
+        ],
+        [
+          "    eax = MEM32(edi + eax * 4);\n",
+          "    eax = MEM32(fci_grass_slots(edi) + eax * 4);\n"
+        ]
+      ],
+      [
+        "uint32_t fci_grass_sectors(uint32_t renderer);",
+        "uint32_t fci_grass_slots(uint32_t renderer);",
+        "uint32_t fci_grass_slot_count(uint32_t renderer);",
+        "uint32_t fci_grass_slot_start(uint32_t renderer, uint32_t key);"
+      ]
     ]
   },
   "evidence": "Exploratory Evolution editor profile: descriptor helper and console registration by masked bytes from Instincts' editor; code end = BINKDATA end (00728500 + D560).",

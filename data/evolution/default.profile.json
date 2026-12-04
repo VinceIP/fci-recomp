@@ -8,6 +8,122 @@
   "descriptor_helper": "0x00362594",
   "descriptor_jump": "0x003625B4",
   "replacements": {
+    "sub_0033A387": [
+      "site",
+      "the terrain sector pass (Instincts' 004768A0; 0x120-byte sectors, esi the sector, edi the camera's): the level table's byte goes through fci_terrain_sector_gate, gfx-terrain-distance (fci_terrain.c, re/notes/TERRAIN-DISTANCE.md)",
+      [
+        [
+          "    SET_LO8(ebx, MEM8(eax + edx));",
+          "    SET_LO8(ebx, fci_terrain_sector_gate((int32_t)(MEM32(esi + 0x60) - MEM32(edi + 0x60)), (int32_t)(MEM32(esi + 0x64) - MEM32(edi + 0x64)), MEM8(eax + edx))); /* gfx-terrain-distance */"
+        ]
+      ],
+      [
+        "uint8_t fci_terrain_sector_gate(int32_t dx, int32_t dy, uint8_t flags);"
+      ]
+    ],
+    "sub_0006B873": [
+      "gate",
+      "the player draw (ecx the player; ret 8), Instincts' 0008C370 with the first-person byte at +0x210 and character flags at +0x124: gfx-player-shadow (fci_player_shadow.c, re/notes/PLAYER-SHADOW.md)"
+    ],
+    "sub_001B5346": [
+      "site",
+      "the detail grass slot table (+0x104, 256 vertex buffers the sectors reuse), made: gfx-grass-distance moves it to a block of 2048 (fci_grass.c); Instincts' 0024BB80",
+      [
+        [
+          "    esi = edi + 0x104;\n",
+          "    esi = fci_grass_slots_init(edi) + 0x104;\n"
+        ],
+        [
+          "    MEM32(ebp + 0xC) = 0x100;\n",
+          "    MEM32(ebp + 0xC) = fci_grass_slot_count(edi);\n"
+        ]
+      ],
+      [
+        "uint32_t fci_grass_slots_init(uint32_t renderer);",
+        "uint32_t fci_grass_slot_count(uint32_t renderer);"
+      ]
+    ],
+    "sub_001B5735": [
+      "site",
+      "the detail grass slot table, freed: wherever fci_grass.c put it; Instincts' 0024C040",
+      [
+        [
+          "    esi = ebx + 0x108;\n",
+          "    esi = fci_grass_slots(ebx) + 0x108;\n"
+        ],
+        [
+          "    MEM32(esp + 0x10) = 0x100;\n",
+          "    MEM32(esp + 0x10) = fci_grass_slot_count(ebx);\n"
+        ]
+      ],
+      [
+        "uint32_t fci_grass_slots(uint32_t renderer);",
+        "uint32_t fci_grass_slot_count(uint32_t renderer);"
+      ]
+    ],
+    "sub_001B57EF": [
+      "site",
+      "the detail grass slot table, buffers cleared: wherever fci_grass.c put it",
+      [
+        [
+          "    eax = eax + 0x108;\n",
+          "    edx = fci_grass_slot_count(eax);\n    eax = fci_grass_slots(eax) + 0x108;\n"
+        ],
+        [
+          "    edx = 0x100;\n",
+          ""
+        ]
+      ],
+      [
+        "uint32_t fci_grass_slots(uint32_t renderer);",
+        "uint32_t fci_grass_slot_count(uint32_t renderer);"
+      ]
+    ],
+    "sub_001B581C": [
+      "site",
+      "the detail grass emitter: the sectors a frame may draw (+0xFC, 128) and the slot search, with gfx-grass-distance's larger budget (fci_grass.c); Instincts' 0024C1A0",
+      [
+        [
+          "    _fa = (uint32_t)(MEM32(ebx + 0xFC)) & 0xFFFFFFFFu; _fb = (uint32_t)(0x80) & 0xFFFFFFFFu;",
+          "    _fa = (uint32_t)(MEM32(ebx + 0xFC)) & 0xFFFFFFFFu; _fb = fci_grass_sectors(ebx);"
+        ],
+        [
+          "    esi = ebx + 0x10C;\n",
+          "    eax = fci_grass_slot_start(ebx, MEM32(MEM32(ebp + 8) + 0x48));\n    esi = fci_grass_slots(ebx) + 0x10C + eax * 12;\n"
+        ],
+        [
+          "    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0x100) & 0xFFFFFFFFu;",
+          "    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = fci_grass_slot_count(ebx);"
+        ],
+        [
+          "    ecx = ebx + ecx * 4;\n",
+          "    ecx = fci_grass_slots(ebx) + ecx * 4;\n"
+        ],
+        [
+          "    eax = MEM32(ebx + eax * 4);\n",
+          "    eax = MEM32(fci_grass_slots(ebx) + eax * 4);\n"
+        ]
+      ],
+      [
+        "uint32_t fci_grass_sectors(uint32_t renderer);",
+        "uint32_t fci_grass_slots(uint32_t renderer);",
+        "uint32_t fci_grass_slot_count(uint32_t renderer);",
+        "uint32_t fci_grass_slot_start(uint32_t renderer, uint32_t key);"
+      ]
+    ],
+    "sub_00340880": [
+      "site",
+      "the detail grass draw culls sectors past the environment's DetailGrass.ViewDistance (+0xA80; Instincts' 0047E470): gfx-grass-distance, when set, is the distance used (fci_grass.c)",
+      [
+        [
+          "    xmm7 = XMM_SCALAR(MEMF(eax + 0xA80)); /* movss */",
+          "    xmm7 = XMM_SCALAR(fci_grass_view_distance(MEMF(eax + 0xA80))); /* movss, gfx-grass-distance */"
+        ]
+      ],
+      [
+        "float fci_grass_view_distance(float level);"
+      ]
+    ],
     "sub_00362594": [
       "override",
       "The same 37-byte descriptor helper as Instincts' 004B03B4 (addresses masked), sgdt/cli/xchg GDT/sti/ljmp 8"
@@ -34,6 +150,10 @@
     "sub_00282B1C": [
       "gate",
       "the physics world's step (edi = world, frame time; ret 4), as Instincts' 003741E0, called once a frame by 0017E353 with the frame time times the game's time scale: stepped at 30 a second whatever the frame rate (fci_physics.c)"
+    ],
+    "sub_0004779A": [
+      "prehook",
+      "the player's screen-effect update, as Instincts' 0005C3A0: with gfx-damage-blur on, sets 0059363C, the gate retail left on the prototype's g_use_blur_texture blur (fci_blur_texture.c)"
     ],
     "sub_00196AD6": [
       "gate",
@@ -122,7 +242,10 @@
     "sub_000D0750": ["prehook", "the on-screen keyboard's open, as Instincts' 0010B500: typing starts (fci_vkb.c)", "0010B500"],
     "sub_000D07EC": ["prehook", "the on-screen keyboard's close, as Instincts' 0010B5E0: typing stops (fci_vkb.c)", "0010B5E0"],
     "sub_004048C9": ["prehook", "the shared perspective matrix builder (param2 = vertical FOV in radians, at g_esp+8): display-aspect scales the aspect; display-fov is applied at the camera instead (fci_fov.c, Instincts 005514C9)", "005514C9"],
-    "sub_001F1DA9": ["prehook", "the camera update (edi the camera, FOV in radians at +0x38, frustum extents +0x388..+0x3A8; calls the builder at 001F1EFF): display-fov scales the field when Camera_BuildViews (000B8CF5) calls it, so projection and culling agree (fci_fov.c, Instincts 002A84E0)", "002A84E0"]
+    "sub_001F1DA9": ["prehook", "the camera update (edi the camera, FOV in radians at +0x38, frustum extents +0x388..+0x3A8; calls the builder at 001F1EFF): display-fov scales the field when Camera_BuildViews (000B8CF5) calls it, so projection and culling agree (fci_fov.c, Instincts 002A84E0)", "002A84E0"],
+    "sub_0039CBB5": ["prehook", "the CRT vsprintf wrapper the engine routes every log line through (buffer, format, variadic args): mirror the log-looking ones to stderr for RECOMP_FCI_GAME_LOG; the Lua script-error handler (stack traceback:) calls the same wrapper, so script errors come through too. Instincts' 0029EBD0 (fci_game_log.c)", "0029EBD0"],
+    "sub_001BA913": ["prehook", "the XBG model resource loader (accepts only header dword 0x01010901, recomp_0043.c:24484): the instincts-maps overlay's Instincts level paks hold v0 resources (0x01010900) this loader rejects, so the player spawns unarmed and frozen: the prehook flips the loaded copy's header to v1, the files stay unchanged (fci_xbg_compat.c)"],
+    "sub_0030ED0B": ["prehook", "the shape's Load method (shape vtable 004DCEF8 +0x48, thiscall ret 8; arg1 stream {u32 buf, u32 pos}, arg2 mesh): reads n 12-byte collision-tree nodes from buf+pos into [shape+8]. Evolution decodes a leaf count as d2 & 0x3FFF (14 bits); Instincts v0 data keeps live bits in d2 6-13, so the count over-reads the pool and crashes (STOP 82). The prehook clears d2 bits 6-13 in place when buf+pos is in a recorded v0 resource range (fci_xbg_compat.c)"]
   },
   "evidence": "Exploratory Evolution profile: descriptor helper by masked bytes (unique match); code end = BINKDATA end (as Instincts' 0070C6E4).",
   "constants": {

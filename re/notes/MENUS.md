@@ -48,7 +48,8 @@ Found 2026-11-18 from the lifted Options screens (both titles) and checked with 
 stderr). The runtime's `fci_settings_menu.c` adds the control settings (mouse and keyboard) after the
 game's rows in Controller Options (Options → profile → Controller Options, and the pause menu's Options),
 then a DISPLAY AND GRAPHICS row; A on it fills the same list with the display and graphics settings, each
-group under a header row (DISPLAY, GRAPHICS), and the title reads GRAPHICS. fci.ini's controls-vibration
+group under a header row (DISPLAY, GRAPHICS, AUDIO since 0.4.0, and DEBUG), and the title reads GRAPHICS. Since 0.4.0 (backlog
+115, run b115page-192205) the page has WATER, WATER REFLECTION, ROOM REVERB and INPUT RECORDING too, 29 rows. fci.ini's controls-vibration
 is left out: the game's own CONTROLLER VIBRATION row sits in the same list.
 
 The screen is an option-list controller at screen+0x60: the options (COption pointers) at +0x18..+0x1C,

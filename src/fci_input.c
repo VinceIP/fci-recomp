@@ -124,12 +124,24 @@ static int parse_input(const char *s)
     return -1;
 }
 
+/* a single-key option (quicksave-key and the like): NONE turns it off, and so does a bad name, said in the log */
+static int key_option(const char *env, const char *fallback)
+{
+    const char *v = getenv(env);
+    if (!v || !*v)
+        v = fallback;
+    int code = parse_input(v);
+    if (code < 0 && strcmp(v, "NONE"))
+        fprintf(stderr, "[FCI] input: %s=%s is not a key name; that key stays off\n", env, v);
+    return code;
+}
+
 #define MAX_BINDS 4
 static int binds[C_COUNT][MAX_BINDS];
 static struct {
     double sens, degrees, y_scale, curve, deadzone, walk;
     int aim, invert_y, window_ms, capture, wheel_ms, log, kbm, assist;
-    int quicksave_key, quickload_key, fog_key; /* virtual key codes, -1 when unset */
+    int quicksave_key, quickload_key, fog_key, record_key; /* virtual key codes, -1 when unset */
 } opt;
 
 static double opt_num(const char *name, double fallback)
@@ -189,15 +201,10 @@ static BOOL CALLBACK load_config(PINIT_ONCE once, PVOID param, PVOID *ctx)
     opt.log = opt_num("RECOMP_INPUT_LOG", 0) != 0;
     opt.kbm = opt_num("RECOMP_KEYBOARD", 0) != 0;
     opt.assist = opt_num("RECOMP_MOUSE_AIM_ASSIST", 0) != 0;
-    opt.quicksave_key = parse_input(getenv("RECOMP_QUICKSAVE_KEY") && *getenv("RECOMP_QUICKSAVE_KEY")
-                                            ? getenv("RECOMP_QUICKSAVE_KEY")
-                                            : "F5");
-    opt.quickload_key = parse_input(getenv("RECOMP_QUICKLOAD_KEY") && *getenv("RECOMP_QUICKLOAD_KEY")
-                                            ? getenv("RECOMP_QUICKLOAD_KEY")
-                                            : "F9");
-    opt.fog_key = parse_input(getenv("RECOMP_FOG_TOGGLE_KEY") && *getenv("RECOMP_FOG_TOGGLE_KEY")
-                                      ? getenv("RECOMP_FOG_TOGGLE_KEY")
-                                      : "F8");
+    opt.quicksave_key = key_option("RECOMP_QUICKSAVE_KEY", "F5");
+    opt.quickload_key = key_option("RECOMP_QUICKLOAD_KEY", "F9");
+    opt.record_key = key_option("RECOMP_FCI_RECORD_KEY", "F6");
+    opt.fog_key = key_option("RECOMP_FOG_TOGGLE_KEY", "F8");
     if (opt.curve <= 0)
         opt.curve = 1.0;
     if (opt.window_ms < 4)
@@ -300,12 +307,14 @@ void fci_input_typed(void) { kbm_at = (LONGLONG)GetTickCount64(); }
 
 /* quick save and quick load: the configured key sets a one-shot request the frame boundary takes
  * (src/xbr/fci_quicksave.cpp). A press, not a hold: the flag is set on the key-down edge only. */
-static volatile LONG quicksave_request, quickload_request, fog_request;
+static volatile LONG quicksave_request, quickload_request, fog_request, record_request;
 
 int fci_input_take_quicksave_request(void) { return InterlockedExchange(&quicksave_request, 0) != 0; }
 int fci_input_take_quickload_request(void) { return InterlockedExchange(&quickload_request, 0) != 0; }
 /* the fog toggle is taken at the frame boundary too, so a mode never changes inside a frame */
 int fci_input_take_fog_request(void) { return InterlockedExchange(&fog_request, 0) != 0; }
+/* input-recording's start and stop key (fci_record.c) */
+int fci_input_take_record_request(void) { return InterlockedExchange(&record_request, 0) != 0; }
 /* Instincts' game image (not its map editor): fci_quicksave.cpp has its addresses */
 int fci_input_quicksave_supported(void)
 { return !_stricmp(FCI_IMAGE_FILENAME, "default.xbe") && !strcmp(FCI_TITLE_NAME, "Far Cry Instincts"); }
@@ -331,8 +340,13 @@ void fci_input_key(int code, int is_down)
             InterlockedExchange(&quickload_request, 1);
         else if (code == opt.fog_key)
             InterlockedExchange(&fog_request, 1);
+        else if (code == opt.record_key)
+            InterlockedExchange(&record_request, 1);
     }
-    InterlockedExchange(&down[code], is_down ? 1 : 0);
+    if (InterlockedExchange(&down[code], is_down ? 1 : 0) != (is_down ? 1 : 0)) {
+        extern void fci_record_key(int code, int down); /* fci_record.c: replays press it again */
+        fci_record_key(code, is_down ? 1 : 0);
+    }
     if (code == VK_LSHIFT || code == VK_RSHIFT)
         InterlockedExchange(&down[VK_SHIFT], down[VK_LSHIFT] | down[VK_RSHIFT]);
     if (code == VK_LCONTROL || code == VK_RCONTROL)

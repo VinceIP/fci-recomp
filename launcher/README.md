@@ -23,7 +23,10 @@ The launcher doesn't build anything itself. It runs `fci-recomp.py` from a relea
   decide what is rebuilt, so the disc isn't needed.
 - **Starts** the game or its map editor.
 - **Settings:** the options of each game's `fci.ini`, read from the release's `src/fci.ini`. They can
-  be kept the same for both games, except the folders each game keeps for itself.
+  be kept the same for both games, except the folders each game keeps for itself. Folder settings have
+  a Browse button. The Predator disc button (in the sidebar) sets `predator-disc` from an image of the
+  Xbox 360 disc, copying `common.fat` and `common.dat` into `predator-disc` beside the games, or from a
+  folder that has them.
 - **Updates itself.** The launcher comes in the release zip, with the release's version, so a newer
   release has a newer launcher. It takes it from that release's zip (already unpacked by a games update,
   or downloaded and checked like one), puts it in place of itself and starts again.

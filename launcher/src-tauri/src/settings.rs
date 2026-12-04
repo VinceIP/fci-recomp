@@ -67,7 +67,7 @@ pub fn parse_template(text: &str) -> Vec<Option_> {
                 })
                 .collect();
             let numeric = default.parse::<f64>().is_ok();
-            let kind = if key.starts_with("controls-bind-") {
+            let kind = if key.starts_with("controls-bind-") || key.ends_with("-key") {
                 "keys"
             } else if choices.len() >= 2 {
                 "choice"
@@ -233,12 +233,32 @@ mod tests {
         assert_eq!(get("display-borderless").kind, "toggle");
         assert_eq!(get("display-aspect").kind, "choice");
         assert_eq!(get("log-verbosity").kind, "choice");
+        let logging = get("log-verbosity");
+        assert_eq!(logging.choices.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(), ["0", "1", "2"]);
+        for dev in ["log", "log-input", "game-log"] {
+            assert!(o.iter().all(|o| o.key != dev), "{dev} is a developer key (backlog 113)");
+        }
         assert_eq!(get("engine-update-cap").kind, "choice");
         assert_eq!(get("display-frame-rate").kind, "number");
         assert_eq!(get("gfx-res-scale").kind, "text");
         assert_eq!(get("gfx-ssao").kind, "toggle");
         assert_eq!(get("controls-bind-a").label, "jump");
+        for k in ["quicksave-key", "quickload-key", "fog-toggle-key", "record-key"] {
+            assert_eq!(get(k).kind, "keys", "{k}");
+            assert!(!get(k).help.is_empty(), "{k} has its own help (backlog 114)");
+        }
+        assert_eq!(get("input-recording").kind, "toggle");
         assert!(get("save-dir").per_game);
+        let water = get("gfx-water");
+        assert_eq!(water.kind, "choice");
+        assert_eq!(water.choices.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(), ["0", "1", "2", "3"]);
+        assert_eq!(get("gfx-water-reflection").kind, "number");
+        assert_eq!(get("audio-reverb").kind, "toggle");
+        assert_eq!((get("gfx-player-shadow").kind.as_str(), get("gfx-player-shadow").default.as_str()), ("toggle", "1"));
+        assert_eq!((get("gfx-damage-blur").kind.as_str(), get("gfx-damage-blur").default.as_str()), ("toggle", "0"));
+        assert_eq!(get("instincts-maps").kind, "text");
+        assert_eq!(get("predator-drop-folder").default, "");
+        assert!(get("mods-dir").per_game);
         assert!(o.len() > 50, "{}", o.len());
     }
 }

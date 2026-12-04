@@ -604,13 +604,14 @@ def make_handler(lobby):
 
         def do_POST(self):
             url = urlparse(self.path)
+            # Read the body before any refusal: closing with unread data makes Windows send RST, aborting the reply.
+            length = int(self.headers.get("content-length", 0))
+            raw = self.rfile.read(length) if length else b"{}"
             if self._gated("POST", url.path):
                 return
             if "application/json" not in (self.headers.get("content-type") or ""):
                 self._send(415, {"error": "JSON only"})  # as the Worker (lobby.js) answers
                 return
-            length = int(self.headers.get("content-length", 0))
-            raw = self.rfile.read(length) if length else b"{}"
             if url.path.startswith("/admin/"):
                 if not self._authed():
                     self._send(401, {"error": "unauthorized"})

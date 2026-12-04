@@ -24,8 +24,10 @@ static int fcs_level(const WCHAR *path, char *level, size_t cap)
         return 0;
     const BOOL ok = ReadFile(h, head, sizeof head, &got, NULL);
     CloseHandle(h);
-    const size_t n = head[2];
-    if (!ok || got < 6 || n == 0 || n >= cap || 6 + n > got)
+    if (!ok || got < 6)
+        return 0;
+    const size_t n = head[2]; /* after the check: a short read leaves the rest uninitialised */
+    if (n == 0 || n >= cap || 6 + n > got)
         return 0;
     for (size_t i = 0; i < n; i++) {
         const char c = (char)head[6 + i];
@@ -59,8 +61,10 @@ static int list_fcs(const WCHAR *dir, struct fcs *out, int max)
     WCHAR pattern[MAX_PATH];
     WIN32_FIND_DATAW fd;
     int n = 0;
-    if (_snwprintf(pattern, MAX_PATH, L"%ls\\*.fcs", dir) < 0)
+    if (_snwprintf(pattern, MAX_PATH, L"%ls\\*.fcs", dir) < 0) { /* no terminator on truncation */
+        fprintf(stderr, "[FCI] saves: path too long in %ls\n", dir);
         return -1;
+    }
     HANDLE f = FindFirstFileW(pattern, &fd);
     if (f == INVALID_HANDLE_VALUE)
         return 0;
@@ -69,7 +73,12 @@ static int list_fcs(const WCHAR *dir, struct fcs *out, int max)
             continue;
         if (n < max) {
             struct fcs *e = &out[n];
-            _snwprintf(e->path, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName);
+            if (_snwprintf(e->path, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName) < 0) {
+                /* a skipped file would make the profile look like another shape: give up on it */
+                fprintf(stderr, "[FCI] saves: path too long for %ls, profile left alone\n", fd.cFileName);
+                FindClose(f);
+                return -1;
+            }
             wcsncpy(e->name, fd.cFileName, MAX_PATH - 1);
             e->name[MAX_PATH - 1] = 0;
             stem_of(fd.cFileName, e->stem, sizeof e->stem);
@@ -140,14 +149,20 @@ static int keep_level_file(uint32_t folder_va, uint32_t object, uint32_t name_va
     profile = profile ? profile + 1 : folder;
     WCHAR pattern[MAX_PATH], dir[MAX_PATH];
     WIN32_FIND_DATAW t;
-    _snwprintf(pattern, MAX_PATH, L"%hs\\UDATA\\*", fci_save_dir);
+    if (_snwprintf(pattern, MAX_PATH, L"%hs\\UDATA\\*", fci_save_dir) < 0) { /* no terminator */
+        fprintf(stderr, "[FCI] saves: save path too long, not kept\n");
+        return 0;
+    }
     HANDLE ft = FindFirstFileW(pattern, &t);
     if (ft == INVALID_HANDLE_VALUE)
         return 0;
     dir[0] = 0;
     do {
         WCHAR probe[MAX_PATH];
-        _snwprintf(probe, MAX_PATH, L"%hs\\UDATA\\%ls\\%hs", fci_save_dir, t.cFileName, profile);
+        if (_snwprintf(probe, MAX_PATH, L"%hs\\UDATA\\%ls\\%hs", fci_save_dir, t.cFileName, profile) < 0) {
+            fprintf(stderr, "[FCI] saves: path too long for %ls\\%hs, skipped\n", t.cFileName, profile);
+            continue;
+        }
         if (t.cFileName[0] != L'.' && (GetFileAttributesW(probe) & FILE_ATTRIBUTE_DIRECTORY)
             && GetFileAttributesW(probe) != INVALID_FILE_ATTRIBUTES) {
             wcsncpy(dir, probe, MAX_PATH - 1);
@@ -172,7 +187,7 @@ static int keep_level_file(uint32_t folder_va, uint32_t object, uint32_t name_va
         return 0; /* the checkpoint is older already: the game deletes it */
     ULARGE_INTEGER later
             = {.LowPart = f[1 - l].written.dwLowDateTime, .HighPart = f[1 - l].written.dwHighDateTime};
-    later.QuadPart += 10000000ull; /* a second past the checkpoint */
+    later.QuadPart += 100000000ull; /* ten seconds past: FAT32 keeps times in 2 s steps */
     const FILETIME ft2 = {later.LowPart, later.HighPart};
     HANDLE h = CreateFileW(f[l].path, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_EXISTING, 0, NULL);
@@ -185,7 +200,14 @@ static int keep_level_file(uint32_t folder_va, uint32_t object, uint32_t name_va
             CloseHandle(h);
         return 0;
     }
+    FILETIME after;
+    GetFileTime(h, NULL, NULL, &after); /* the file system may have rounded the time down */
     CloseHandle(h);
+    if (CompareFileTime(&after, &f[1 - l].written) <= 0)
+        fprintf(stderr,
+                "[FCI] saves: %ls is still not newer than %ls after SetFileTime; saving %s may "
+                "delete it\n",
+                f[l].name, f[1 - l].name, name);
     fprintf(stderr,
             "[FCI] saves: saving %s with no level loaded: %ls kept, its checkpoint %ls goes instead\n", name,
             f[l].name, f[1 - l].name);
@@ -207,30 +229,43 @@ static void repair_profile(const WCHAR *dir, const WCHAR *title, const WCHAR *pr
             || !strcmp(orphan->level, level->level))
             continue;
         WCHAR want[MAX_PATH];
-        _snwprintf(want, MAX_PATH, L"%ls\\%hs.fcs", dir, orphan->level);
+        if (_snwprintf(want, MAX_PATH, L"%ls\\%hs.fcs", dir, orphan->level) < 0) {
+            fprintf(stderr, "[FCI] saves: path too long for %ls, not repaired\n", orphan->name);
+            continue;
+        }
         if (GetFileAttributesW(want) != INVALID_FILE_ATTRIBUTES)
             return;
         SYSTEMTIME now;
         GetLocalTime(&now);
         WCHAR backup[MAX_PATH], moved[MAX_PATH], copy[MAX_PATH];
-        _snwprintf(backup, MAX_PATH, L"%hs\\save-backups\\%ls-%ls-%04u%02u%02u-%02u%02u%02u", fci_save_dir,
-                   title, profile, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-        _snwprintf(moved, MAX_PATH, L"%ls\\%ls", backup, orphan->name);
-        _snwprintf(copy, MAX_PATH, L"%ls\\Backup_%hs.fcs", dir, level->level);
+        if (_snwprintf(backup, MAX_PATH, L"%hs\\save-backups\\%ls-%ls-%04u%02u%02u-%02u%02u%02u",
+                       fci_save_dir, title, profile, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
+                       now.wSecond)
+                    < 0
+            || _snwprintf(moved, MAX_PATH, L"%ls\\%ls", backup, orphan->name) < 0
+            || _snwprintf(copy, MAX_PATH, L"%ls\\Backup_%hs.fcs", dir, level->level) < 0) {
+            fprintf(stderr, "[FCI] saves: path too long for %ls, not repaired\n", orphan->name);
+            return;
+        }
         WCHAR parent[MAX_PATH];
-        _snwprintf(parent, MAX_PATH, L"%hs\\save-backups", fci_save_dir);
+        if (_snwprintf(parent, MAX_PATH, L"%hs\\save-backups", fci_save_dir) < 0) {
+            fprintf(stderr, "[FCI] saves: path too long for %ls, not repaired\n", orphan->name);
+            return;
+        }
+        /* copy before the move: a failure between them then leaves two files, not one */
         CreateDirectoryW(parent, NULL);
-        if (!CreateDirectoryW(backup, NULL) || !MoveFileW(orphan->path, moved)) {
+        if (!CreateDirectoryW(backup, NULL) || !CopyFileW(level->path, copy, TRUE)) {
             fprintf(stderr,
                     "[FCI] saves: profile %ls is damaged (checkpoint %ls without %hs.fcs); the repair "
-                    "could not move it aside (%lu)\n",
+                    "could not copy the level file (%lu)\n",
                     profile, orphan->name, orphan->level, GetLastError());
             return;
         }
-        if (!CopyFileW(level->path, copy, TRUE)) {
+        if (!MoveFileW(orphan->path, moved)) {
             fprintf(stderr,
-                    "[FCI] saves: profile %ls: moved %ls to %ls but could not copy the level file (%lu)\n",
-                    profile, orphan->name, backup, GetLastError());
+                    "[FCI] saves: profile %ls: copied the level file to %ls but could not move %ls "
+                    "aside (%lu)\n",
+                    profile, copy, orphan->name, GetLastError());
             return;
         }
         ULARGE_INTEGER t
@@ -257,7 +292,10 @@ void fci_saves_repair(void)
         return;
     WCHAR pattern[MAX_PATH];
     WIN32_FIND_DATAW t, p;
-    _snwprintf(pattern, MAX_PATH, L"%hs\\UDATA\\*", fci_save_dir);
+    if (_snwprintf(pattern, MAX_PATH, L"%hs\\UDATA\\*", fci_save_dir) < 0) { /* no terminator */
+        fprintf(stderr, "[FCI] saves: save path too long, not repaired\n");
+        return;
+    }
     HANDLE ft = FindFirstFileW(pattern, &t);
     if (ft == INVALID_HANDLE_VALUE)
         return;
@@ -265,7 +303,10 @@ void fci_saves_repair(void)
         if (!(t.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || t.cFileName[0] == L'.')
             continue;
         WCHAR inner[MAX_PATH];
-        _snwprintf(inner, MAX_PATH, L"%hs\\UDATA\\%ls\\*", fci_save_dir, t.cFileName);
+        if (_snwprintf(inner, MAX_PATH, L"%hs\\UDATA\\%ls\\*", fci_save_dir, t.cFileName) < 0) {
+            fprintf(stderr, "[FCI] saves: path too long for %ls, not repaired\n", t.cFileName);
+            continue;
+        }
         HANDLE fp = FindFirstFileW(inner, &p);
         if (fp == INVALID_HANDLE_VALUE)
             continue;
@@ -273,7 +314,11 @@ void fci_saves_repair(void)
             if (!(p.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || p.cFileName[0] == L'.')
                 continue;
             WCHAR dir[MAX_PATH];
-            _snwprintf(dir, MAX_PATH, L"%hs\\UDATA\\%ls\\%ls", fci_save_dir, t.cFileName, p.cFileName);
+            if (_snwprintf(dir, MAX_PATH, L"%hs\\UDATA\\%ls\\%ls", fci_save_dir, t.cFileName, p.cFileName)
+                < 0) {
+                fprintf(stderr, "[FCI] saves: path too long for %ls, not repaired\n", p.cFileName);
+                continue;
+            }
             repair_profile(dir, t.cFileName, p.cFileName);
         } while (FindNextFileW(fp, &p));
         FindClose(fp);

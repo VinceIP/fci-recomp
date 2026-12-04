@@ -5,12 +5,17 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "audio/audio.h"
+#include "audio/reverb.h"
 #include "xbe/xbe.h"
 #include "xdk/hle.h"
 #include "xdk/layout.h"
@@ -108,6 +113,9 @@ struct Voice {
     // stream
     uint32_t max_packets = 1, callback = 0, context = 0;
     std::deque<Packet> packets;
+    uint32_t played = 0, seen = 0;  // packets the mixer finished; the count at the last stuck check
+    uint64_t seen_at = 0;           // g_mixed then
+    bool stuck = false;
     // levels
     float volume = 1, headroom = 1;
     uint8_t nbins = 0, bin[8] = {};
@@ -116,6 +124,13 @@ struct Voice {
     bool is3d = false;
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
+    // DSI3DL2BUFFER: the reverb send's level (mB) and its distance rolloff; the direct path's level and the
+    // one-pole low-passes (0: none) that lDirectHF, lRoomHF, obstruction and occlusion make, with their state
+    int32_t src_room = 0;
+    float src_rolloff = 0, direct = 1, direct_lp = 0, room_lp = 0, fa = 0, fb = 0, fr = 0;
+    // SetFilter's DLS2 low-pass (the voice filter, before the mix bins): a state-variable filter as the APU runs
+    // it, f = 2^(FC/4096) and damping Q/32768; f 0 is off
+    float svf_f = 0, svf_q = 1, svf_low[2] = {}, svf_band[2] = {};
     // ADPCM block cache
     int64_t block = -1;
     int16_t decoded[65 * 8];
@@ -128,6 +143,18 @@ struct Done {
 std::recursive_mutex g_lock;
 std::map<uint32_t, Voice> g_voices;
 float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
+// the DSP image's I3DL2 reverb, fed by each voice's DSMIXBIN_I3DL2 send; RECOMP_FCI_REVERB=0 leaves it out
+constexpr uint32_t kI3dl2Bin = 10;
+audio::Reverb g_reverb;
+float g_room_rolloff = 0, g_hf_reference = 5000;
+bool Trace() {
+    static const bool on = [] { const char* e = std::getenv("RECOMP_FCI_AUDIO_TRACE"); return e && *e == '1'; }();
+    return on;
+}
+bool ReverbOn() {
+    static const bool on = [] { const char* e = std::getenv("RECOMP_FCI_REVERB"); return !e || *e != '0'; }();
+    return on;
+}
 // Completed packets' callbacks, run as the XDK runs them: in DirectSoundDoWork on the title's thread, so they never
 // overlap the title's own stream code. A stream flushed or released runs its own at once, before it is gone.
 std::deque<Done> g_done;
@@ -135,6 +162,7 @@ std::condition_variable_any g_done_cv;
 thread_local std::vector<Done> t_flushed;  // run by the STREAM call that flushed them, once g_lock is let go
 std::atomic<int64_t> g_pumped{0};          // the last DirectSoundDoWork, steady ms
 bool g_started = false;
+uint64_t g_mixed = 0;  // frames the mixer has rendered
 uint32_t g_ds = 0;
 
 float Db(int32_t hundredths) { return hundredths <= -10000 ? 0.0f : std::pow(10.0f, hundredths / 2000.0f); }
@@ -250,6 +278,48 @@ void Levels(Voice& v, float g[2][2]) {
     }
 }
 
+// the voice's I3DL2 send: its bin level, the source's room level and the reflected sound's distance rolloff
+float ReverbSend(const Voice& v) {
+    bool sends = false;
+    for (uint32_t s = 0; s < v.nbins; s++) sends |= v.bin[s] == kI3dl2Bin;
+    if (!sends) return 0;
+    float x = Db(v.bin_mb[kI3dl2Bin]) * Db(v.src_room) * v.volume * v.headroom;
+    float rolloff = g_room_rolloff + v.src_rolloff;
+    if (!v.is3d || v.mode == 2 || rolloff <= 0) return x;
+    float d[3] = {v.p[0], v.p[1], v.p[2]};
+    for (int i = 0; i < 3 && v.mode != 1; i++) d[i] -= g_listener[i];
+    float dist = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (dist <= v.min_dist) return x;
+    return x * v.min_dist / (v.min_dist + rolloff * (std::min(dist, v.max_dist) - v.min_dist));
+}
+
+float Svf(Voice& v, int c, float in) {
+    float& band = v.svf_band[c];
+    float& low = v.svf_low[c];
+    band -= band * band * band * 0.001f;  // soft limit, as the APU's, keeps a resonant setting bounded
+    float high = in * std::sqrt(v.svf_q / 2 + 0.01f) - low - v.svf_q * band;
+    band += v.svf_f * high;
+    low += v.svf_f * band;
+    if (std::fabs(low) < 1e-15f) low = 0;
+    if (std::fabs(band) < 1e-15f) band = 0;
+    return std::clamp(low, -1.0f, 1.0f);
+}
+
+// DSFILTERDESC: mode, Q coefficient, coefficients; DLS2 (1) is the only low-pass the titles use
+void SetFilter(Voice& v, uint32_t desc) {
+    uint32_t mode = desc ? R32(desc) : 0;
+    if (mode != 1) {
+        v.svf_f = 0;
+    } else {
+        v.svf_f = std::clamp(std::pow(2.0f, float(int16_t(R32(desc + 8))) / 4096.0f), 0.003906f, 1.0f);
+        v.svf_q = std::clamp(float(uint16_t(R32(desc + 12))) / 32768.0f, 0.079407f, 1.0f);
+    }
+    if (Trace())
+        LOG_FIRST(32, "dsound: filter mode %u coefficients %d %u (f %.4f q %.3f)", mode,
+                  desc ? int(int16_t(R32(desc + 8))) : 0, desc ? uint32_t(uint16_t(R32(desc + 12))) : 0u, v.svf_f,
+                  v.svf_q);
+}
+
 // a stream goes quiet: the synch hold ends, a started one loses its pause as well
 void Deactivate(Voice& v) {
     v.sync = false;
@@ -259,10 +329,16 @@ void Deactivate(Voice& v) {
 void Render(float* out, uint32_t frames) {
     std::memset(out, 0, frames * 2 * sizeof(float));
     std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_mixed += frames;
+    static std::vector<float> send;
+    send.assign(frames, 0.0f);
+    bool reverb = ReverbOn() && !g_reverb.Silent();
     for (auto& [obj, v] : g_voices) {
         if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
         float g[2][2];
         Levels(v, g);
+        for (auto& c : g) c[0] *= v.direct, c[1] *= v.direct;
+        float to_reverb = reverb ? ReverbSend(v) * 0.5f : 0.0f;
         uint32_t base = v.data + v.play_start;
         double step = double(v.freq ? v.freq : v.rate) / audio::kRate;
         for (uint32_t i = 0; i < frames; i++) {
@@ -274,6 +350,7 @@ void Render(float* out, uint32_t frames) {
                     v.packets.pop_front();
                     pk.used = pk.size;
                     Complete(v, pk, 0);
+                    v.played++;
                     v.pos -= FramesOf(v, pk.size);
                     f = uint32_t(v.pos);
                 }
@@ -317,17 +394,49 @@ void Render(float* out, uint32_t frames) {
             float t = float(v.pos - f);
             a += (a1 - a) * t;
             b += (b1 - b) * t;
-            out[i * 2] += a * g[0][0] + b * g[1][0];
-            out[i * 2 + 1] += a * g[0][1] + b * g[1][1];
+            if (v.svf_f > 0) {
+                a = Svf(v, 0, a);
+                b = v.channels > 1 ? Svf(v, 1, b) : a;
+            }
+            float r = (a + b) * to_reverb;
+            // the filters follow their input while off, so turning one on does not click
+            v.fa = v.direct_lp > 0 ? v.fa + (1 - v.direct_lp) * (a - v.fa) : a;
+            v.fb = v.direct_lp > 0 ? v.fb + (1 - v.direct_lp) * (b - v.fb) : b;
+            v.fr = v.room_lp > 0 ? v.fr + (1 - v.room_lp) * (r - v.fr) : r;
+            out[i * 2] += v.fa * g[0][0] + v.fb * g[1][0];
+            out[i * 2 + 1] += v.fa * g[0][1] + v.fb * g[1][1];
+            send[i] += v.fr;
             v.pos += step;
         }
     }
+    if (reverb) g_reverb.Process(send.data(), out, frames);
     for (uint32_t i = 0; i < frames * 2; i++) out[i] = std::clamp(out[i], -1.0f, 1.0f);
 }
 
 int64_t NowMs() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+// A stream that plays but finishes no packet keeps the title's sound slot busy for good (Instincts frees a slot
+// only once no packet is E_PENDING), so new sounds stop once the pool runs out. Logged once per stall; time is
+// mixed audio, so a held or missing output does not count.
+void CheckStuck() {
+    constexpr uint64_t kStuck = audio::kRate * 10;
+    for (auto& [obj, v] : g_voices) {
+        if (!v.stream || v.packets.empty() || v.paused || v.sync || v.played != v.seen) {
+            v.seen = v.played;
+            v.seen_at = g_mixed;
+            v.stuck = false;
+            continue;
+        }
+        if (v.stuck || g_mixed - v.seen_at < kStuck) continue;
+        v.stuck = true;
+        LOGW("dsound: stream %08X has finished no packet in %llu ms of mixing (%zu queued, %u played, tag %X, "
+             "rate %u, freq %u, pos %.0f, front %u bytes)",
+             obj, (unsigned long long)((g_mixed - v.seen_at) * 1000 / audio::kRate), v.packets.size(),
+             v.played, v.tag, v.rate, v.freq, v.pos, v.packets.front().size);
+    }
 }
 
 void Run(X86Context& ctx, const std::vector<Done>& done) {
@@ -346,6 +455,7 @@ void Start() {
             {
                 std::unique_lock<std::recursive_mutex> lock(g_lock);
                 g_done_cv.wait_for(lock, std::chrono::milliseconds(50));
+                CheckStuck();
                 if (NowMs() - g_pumped < kPumpMs) continue;
                 done.assign(g_done.begin(), g_done.end());
                 g_done.clear();
@@ -376,12 +486,26 @@ void SetBins(Voice& v, uint32_t mixbins) {
         v.bin_mb[v.bin[i]] = int32_t(R32(pairs + i * 8 + 4));
     }
     v.nbins = uint8_t(n);
+    // RECOMP_FCI_AUDIO_TRACE: each new bin set with its format, to tell music, voice and effects apart
+    if (!Trace()) return;
+    static std::map<std::string, int> seen;
+    std::string key;
+    for (uint32_t i = 0; i < n; i++)
+        key += std::to_string(v.bin[i]) + ":" + std::to_string(v.bin_mb[v.bin[i]]) + (i + 1 < n ? "," : "");
+    key += " fmt " + std::to_string(v.channels) + "ch " + std::to_string(v.rate) + " Hz tag " + std::to_string(v.tag);
+    if (seen[key]++ == 0) LOGI("dsound: bins %s", key.c_str());
 }
 // volumes only, the bins stay
 void SetBinVolumes(Voice& v, uint32_t mixbins) {
     if (!mixbins) return;
     uint32_t n = std::min<uint32_t>(R32(mixbins), 32), pairs = R32(mixbins + 4);
     for (uint32_t i = 0; i < n; i++) v.bin_mb[R32(pairs + i * 8) & 31] = int32_t(R32(pairs + i * 8 + 4));
+    if (!Trace()) return;
+    std::string s;
+    for (uint32_t i = 0; i < n; i++)
+        s += std::to_string(R32(pairs + i * 8) & 31) + ":" + std::to_string(int32_t(R32(pairs + i * 8 + 4))) + " ";
+    LOG_FIRST(64, "dsound: bin volumes %s(3d %d, volume %.3f, headroom %.3f)", s.c_str(), v.is3d, v.volume,
+              v.headroom);
 }
 // 600 mB unless 3D or a mix in or effect in buffer
 float DefaultHeadroom(uint32_t flags) { return flags & 0x382010 ? 1.0f : Db(-600); }
@@ -415,6 +539,31 @@ float F32(uint32_t v) {
     float f;
     std::memcpy(&f, &v, 4);
     return f;
+}
+
+// DSI3DL2BUFFER: direct, direct HF, room, room HF (mB), room rolloff, then obstruction and occlusion
+void SetSource(Voice& v, uint32_t src) {
+    if (!src) return;
+    auto i32 = [&](int i) { return int(int32_t(R32(src + 4 * i))); };
+    // I3DL2: obstruction dulls the direct path, occlusion it and the room path; each loses lHFLevel at the HF
+    // reference and lHFLevel * flLFRatio below it
+    float obst = float(i32(5)), obst_lf = F32(R32(src + 24)), occl = float(i32(7)), occl_lf = F32(R32(src + 32));
+    float direct = float(i32(0)) + obst * obst_lf + occl * occl_lf;
+    float direct_hf = float(i32(0) + i32(1)) + obst + occl;
+    float room = float(i32(2)) + occl * occl_lf, room_hf = float(i32(2) + i32(3)) + occl;
+    auto lp = [](float drop) { return audio::OnePoleFor(Db(int32_t(drop)), g_hf_reference, float(audio::kRate)); };
+    v.direct = Db(int32_t(direct));
+    v.direct_lp = lp(direct_hf - direct);
+    v.src_room = int32_t(room);
+    v.room_lp = lp(room_hf - room);
+    v.src_rolloff = F32(R32(src + 16));
+    if (!Trace()) return;
+    char key[160];
+    std::snprintf(key, sizeof key,
+                  "direct %d directhf %d room %d roomhf %d rolloff %.2f obstruction %d %.2f occlusion %d %.2f", i32(0),
+                  i32(1), i32(2), i32(3), F32(R32(src + 16)), i32(5), F32(R32(src + 24)), i32(7), F32(R32(src + 32)));
+    static std::map<std::string, int> seen;
+    if (seen.size() < 32 && seen[key]++ == 0) LOGI("dsound: i3dl2 source %s", key);
 }
 
 }  // namespace
@@ -497,7 +646,28 @@ HLE_STDCALL(IDirectSound_SetDopplerFactor, 3) { return 0; }
 HLE_STDCALL(IDirectSound_SetRolloffFactor, 3) { return 0; }
 HLE_STDCALL(IDirectSound_SetDistanceFactor, 3) { return 0; }
 HLE_STDCALL(IDirectSound_SetVelocity, 5) { return 0; }
-HLE_STDCALL(IDirectSound_SetI3DL2Listener, 3) { return 0; }
+// DSI3DL2LISTENER; the title fades between presets itself, a call per step
+HLE_STDCALL(IDirectSound_SetI3DL2Listener, 3) {
+    if (!a[1]) return 0;
+    uint32_t r[12];
+    for (int i = 0; i < 12; i++) r[i] = R32(a[1] + 4 * i);
+    audio::I3dl2Listener p{int32_t(r[0]), int32_t(r[1]), F32(r[2]), F32(r[3]),  F32(r[4]),  int32_t(r[5]),
+                           F32(r[6]),     int32_t(r[7]), F32(r[8]), F32(r[9]), F32(r[10]), F32(r[11])};
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_lock);
+        g_reverb.Set(p);
+        g_room_rolloff = p.room_rolloff;
+        g_hf_reference = p.hf_reference;
+    }
+    static uint32_t last[12];
+    if (!Trace() || std::memcmp(r, last, sizeof r) == 0) return 0;
+    std::memcpy(last, r, sizeof r);
+    LOGI("dsound: i3dl2 room %d roomhf %d rolloff %.3f decay %.3f decayhf %.3f refl %d refldelay %.4f reverb %d "
+         "revdelay %.4f diffusion %.1f density %.1f hfref %.1f",
+         p.room, p.room_hf, p.room_rolloff, p.decay_time, p.decay_hf_ratio, p.reflections, p.reflections_delay,
+         p.reverb, p.reverb_delay, p.diffusion, p.density, p.hf_reference);
+    return 0;
+}
 HLE_STDCALL(IDirectSound_SetPosition, 5) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     for (int i = 0; i < 3; i++) g_listener[i] = F32(a[1 + i]);
@@ -691,7 +861,10 @@ BUFFER(SetFrequency, 2) {
     v.freq = a[1];
     return 0;
 }
-BUFFER(SetFilter, 2) { return 0; }
+BUFFER(SetFilter, 2) {
+    SetFilter(v, a[1]);
+    return 0;
+}
 BUFFER(SetHeadroom, 2) {
     v.headroom = Db(-int32_t(a[1]));
     return 0;
@@ -717,7 +890,10 @@ BUFFER(SetPosition, 5) {
     return 0;
 }
 BUFFER(SetVelocity, 5) { return 0; }
-BUFFER(SetI3DL2Source, 3) { return 0; }
+BUFFER(SetI3DL2Source, 3) {
+    SetSource(v, a[1]);
+    return 0;
+}
 // (this, DS3DBUFFER, apply): position at +4, distances at +0x34 and +0x38, mode at +0x3C
 BUFFER(SetAllParameters, 3) {
     for (int i = 0; i < 3; i++) v.p[i] = F32(R32(a[1] + 4 + i * 4));
@@ -865,7 +1041,10 @@ STREAM(SetFrequency, 2) {
     v.freq = a[1];
     return 0;
 }
-STREAM(SetFilter, 2) { return 0; }
+STREAM(SetFilter, 2) {
+    SetFilter(v, a[1]);
+    return 0;
+}
 // the library's own writes voice registers a host stream does not have; envelopes are not played
 HLE_STDCALL(IDirectSoundStream_SetEG, 2) { return 0; }
 STREAM(SetHeadroom, 2) {
@@ -893,4 +1072,7 @@ STREAM(SetPosition, 5) {
     return 0;
 }
 STREAM(SetVelocity, 5) { return 0; }
-STREAM(SetI3DL2Source, 3) { return 0; }
+STREAM(SetI3DL2Source, 3) {
+    SetSource(v, a[1]);
+    return 0;
+}

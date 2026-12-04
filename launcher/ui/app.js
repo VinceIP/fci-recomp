@@ -658,23 +658,29 @@ for (const b of document.querySelectorAll("[data-link]")) b.addEventListener("cl
 // ---------------------------------------------------------------- settings
 
 const LABELS = {
-  "save-dir": "Save folder", "shader-cache": "Shader cache folder", "log-verbosity": "Logging", "log-limit": "Sessions logged",
+  "save-dir": "Save folder", "shader-cache": "Shader cache folder", "log-verbosity": "Logging", "log-limit": "Logs to keep",
   "network-list": "Internet match list",
-  "log-dir": "Log folder", "log-input": "Log controller input", "display-borderless": "Borderless fullscreen",
+  "log-dir": "Log folder", "display-borderless": "Borderless fullscreen",
   "display-dimensions": "Window size", "display-aspect": "Aspect ratio", "display-frame-rate": "Frame rate",
   "display-fov": "Field of view", "display-vsync": "V-sync", "display-show-fps": "Show frame rate", "gfx-fog": "Fog",
-  "gfx-bloom": "Bloom", "quicksave-key": "Quick save key", "quickload-key": "Quick load key", "fog-toggle-key": "Fog toggle key",
+  "gfx-bloom": "Bloom", "gfx-player-shadow": "Player shadow", "gfx-damage-blur": "Damage blur", "debug-shadow-volume": "Shadow volume (debug)", "quicksave-key": "Quick save key", "quickload-key": "Quick load key", "fog-toggle-key": "Fog toggle key",
   "engine-update-cap": "Engine update cap", "skip-intro-movies": "Skip intro movies", "gfx-res-scale": "Resolution scale",
   "gfx-anisotropic-filtering": "Anisotropic filtering", "gfx-ssao": "Ambient occlusion", "gfx-ssao-strength": "Ambient occlusion strength",
   "gfx-ssao-radius": "Ambient occlusion radius", "gfx-aa": "Anti-aliasing", "gfx-shadow-scale": "Shadow detail",
   "gfx-shadow-filter": "Soft shadows", "gfx-object-draw-distance": "Object draw distance", "gfx-object-lod-distance": "Object detail distance",
   "gfx-foliage-lod": "Foliage detail distance", "controls-mouse-keyboard": "Mouse and keyboard", "controls-vibration": "Controller vibration", "controls-mouse-aim": "Direct mouse aim", "controls-mouse-aim-assist": "Aim assist with the mouse",
   "controls-mouse-y-scale": "Vertical sensitivity", "controls-mouse-invert-y": "Invert vertical look", "controls-mouse-capture": "Capture the mouse",
+  "gfx-water": "Water", "gfx-water-reflection": "Water reflection detail", "predator-disc": "Predator disc copy",
+  "gfx-grass-distance": "Grass distance", "gfx-terrain-distance": "Terrain detail distance", "audio-reverb": "Room reverb", "instincts-maps": "Instincts maps (Evolution)",
+  "predator-drop-folder": "Predator map folder (Evolution)", "input-recording": "Input recording", "record-key": "Record key",
+  "texture-packs": "Texture packs", "texture-dump": "Dump the game's textures", "mods-dir": "Mods folder",
 };
 // shorter names for choices the ini explains at length
 const CHOICES = {
+  "log-verbosity": { 0: "None", 1: "Standard", 2: "Verbose" },
   "engine-update-cap": { 1: "On (as on the Xbox)", 0: "Off (smoother, may break AI; multiplayer stays on)" },
   "gfx-fog": { 0: "Original", 3: "Volumetric (experimental)" },
+  "gfx-water": { 0: "Original", 1: "Enhanced", 2: "Modern", 3: "Predator (experimental)" },
   "gfx-shadow-scale": { auto: "Auto", 1: "Original", 2: "2x", 4: "4x", 8: "8x" },
 };
 const BUTTONS = { rt: "RT", lt: "LT", rs: "Right stick click", ls: "Left stick click", a: "A", b: "B", x: "X", y: "Y", black: "Black", white: "White", start: "Start", back: "Back" };
@@ -776,7 +782,7 @@ function control(o) {
 function optionRow(o) {
   const v = valueOf(o);
   const changed = v !== o.default;
-  const help = o.kind === "keys" ? [] : o.help;
+  const help = o.key.startsWith("controls-bind-") ? [] : o.help; // bindings share their section's help
   return h("div", { class: "opt", "data-opt": o.key },
     h("div", {},
       h("div", { class: "label" }, humanize(o), changed && h("span", { class: "dot", title: "Changed from the default" })),
@@ -785,8 +791,46 @@ function optionRow(o) {
     ),
     h("div", { class: "control" },
       control(o),
+      browseButton(o),
       h("button", { class: "reset" + (changed ? "" : " invisible"), title: `Default: ${o.default}`, onclick: () => setValue(o, o.default) }, "↺"),
     ),
+  );
+}
+
+// the settings that hold a folder get a Browse button (backlog 111); predator-disc also takes a disc image
+const FOLDER_KEYS = ["save-dir", "shader-cache", "log-dir", "mods-dir", "predator-drop-folder", "instincts-maps"];
+function browseButton(o) {
+  if (o.key === "predator-disc") return h("button", { class: "btn small ghost", onclick: () => predatorDialog(o) }, "Browse…");
+  if (!FOLDER_KEYS.includes(o.key)) return null;
+  return h("button", { class: "btn small ghost", onclick: async () => {
+    const p = await invoke("pick_folder", { title: humanize(o) });
+    if (p) setValue(o, p);
+  } }, "Browse…");
+}
+
+function predatorDialog(o) {
+  const choose = async (folder) => {
+    closeModal();
+    toast("Reading the Predator disc…", 60000);
+    try {
+      const p = await invoke("predator_disc", { folder });
+      if (!p) return toast("No disc chosen.");
+      setValue(o, p);
+      renderSettings(); // the sidebar button shows it is set
+      toast("Predator disc set. Save to keep it.");
+    } catch (e) {
+      $("toast").hidden = true;
+      modal(h("h3", {}, "Predator disc"), h("p", {}, String(e)),
+        h("div", { class: "buttons" }, h("button", { class: "btn primary", onclick: closeModal }, "OK")));
+    }
+  };
+  modal(
+    h("h3", {}, "Far Cry Instincts Predator disc"),
+    h("p", {}, "Predator water (Graphics, Water: Predator) uses two files from your own Xbox 360 disc of Far Cry Instincts Predator. Choose a disc image (ISO) and the launcher copies common.fat and common.dat beside your games, or choose a folder that already has them."),
+    h("div", { class: "buttons" },
+      h("button", { class: "btn ghost", onclick: closeModal }, "Cancel"),
+      h("button", { class: "btn", onclick: () => choose(true) }, "Folder…"),
+      h("button", { class: "btn primary", onclick: () => choose(false) }, "Disc image…")),
   );
 }
 
@@ -804,6 +848,14 @@ function renderSettings() {
   const copy = $("settings-copy");
   copy.textContent = `Copy these to ${SHORT[other]}`;
   copy.disabled = !st.available || !(titleOf(other) && titleOf(other).game);
+  const pred = st.available && st.options.find((o) => o.key === "predator-disc");
+  const predBtn = $("settings-predator");
+  predBtn.hidden = !pred;
+  if (pred) {
+    predBtn.textContent = valueOf(pred) ? "Predator disc ✓" : "Add your Predator disc…";
+    predBtn.title = valueOf(pred) || "For Predator water: your Xbox 360 disc of Far Cry Instincts Predator";
+    predBtn.onclick = () => predatorDialog(pred);
+  }
   const list = $("settings-list");
   const nav = $("settings-sections");
   if (!st.available) {
@@ -814,7 +866,7 @@ function renderSettings() {
     return;
   }
   // what players change most first; the folders last
-  const order = ["Display", "Graphics", "Controls", "Mouse", "Keyboard", "Key bindings", "Mouse as right stick", "Network", "System"];
+  const order = ["Display", "Graphics", "Audio", "Controls", "Mouse", "Keyboard", "Key bindings", "Mouse as right stick", "Network", "Textures", "System"];
   const rank = (s) => (order.includes(s) ? order.indexOf(s) : order.length - 1);
   const sections = [...new Set(st.options.map((o) => o.section))].sort((a, b) => rank(a) - rank(b));
   nav.replaceChildren(...sections.map((s) => h("button", { onclick: () => $("sec-" + s.replace(/\W+/g, "-")).scrollIntoView() }, s)));

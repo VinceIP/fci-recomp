@@ -1,0 +1,244 @@
+Subject: Overlay folder: entries of a second host folder show inside one game-disc folder
+
+Evolution lists D:\Levels\ to find the multiplayer maps it may offer: its map registry names every
+Far Cry Instincts map, and a map shows once its level folder exists. xbox_path_set_overlay lets a
+project show chosen names from another folder (the Instincts disc's levels) in such a folder: the
+directory listing adds them after the folder's own, and paths under such a name open from the
+overlay, confined to it. An entry the game folder has itself always wins.
+
+---
+diff --git a/src/kernel/kernel.h b/src/kernel/kernel.h
+index e654b73..13965c3 100644
+--- a/src/kernel/kernel.h
++++ b/src/kernel/kernel.h
+@@ -571,6 +571,17 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
+ /* 1 if the host path is a file on the game disc (the game folder), 0 otherwise. */
+ int xbox_host_path_is_disc(const xbox_host_char* host_path);
+ 
++#ifdef _WIN32
++/* An overlay: the names accept() takes from host_dir show inside the game folder's sub folder (one
++ * name deep, read only), unless the game folder has that name itself. For data a title finds by listing
++ * a folder, such as another disc's levels. NULL host_dir removes it. */
++void xbox_path_set_overlay(const WCHAR *game_sub, const WCHAR *host_dir, int (*accept)(const WCHAR *name));
++/* For a listed host folder: TRUE and the overlay's search path for pattern if it is the overlaid folder. */
++BOOL xbox_path_overlay_search(const WCHAR *listed_dir, const WCHAR *pattern, WCHAR *out, DWORD size);
++/* Whether a name from the overlay's listing shows in listed_dir (accepted, and not there already). */
++BOOL xbox_path_overlay_lists(const WCHAR *listed_dir, const WCHAR *name);
++#endif
++
+ /* Set the one time every game-disc file reports; zero turns the fixed time off. */
+ void xbox_SetDiscTime(ULONGLONG filetime);
+ 
+diff --git a/src/kernel/kernel_file.c b/src/kernel/kernel_file.c
+index fa98086..9a22e94 100644
+--- a/src/kernel/kernel_file.c
++++ b/src/kernel/kernel_file.c
+@@ -946,6 +946,10 @@ typedef struct {
+     HANDLE find_handle;
+     BOOL   first_done;
+     BOOL   is_disc;    /* the enumerated directory is on the game disc */
++    BOOL   overlay_next; /* the overlay's listing follows the folder's own (xbox_path_set_overlay) */
++    BOOL   in_overlay;
++    WCHAR  listed[MAX_PATH];
++    WCHAR  overlay_search[MAX_PATH];
+     WIN32_FIND_DATAW find_data;
+ } DIR_CONTEXT;
+ 
+@@ -998,6 +1002,35 @@ void xbox_dir_context_drop(HANDLE FileHandle)
+     LeaveCriticalSection(&s_dir_cs);
+ }
+ 
++/* Move to the next entry to report: the folder's own, then for an overlaid folder the overlay's names it
++ * lacks; never the host's dot directories (FATX lists none). FALSE at the end, the listing closed. */
++static BOOL dir_advance(DIR_CONTEXT* ctx, BOOL first)
++{
++    for (;;) {
++        BOOL ok = first ? ctx->find_handle != NULL : FindNextFileW(ctx->find_handle, &ctx->find_data);
++        first = FALSE;
++        if (!ok) {
++            if (ctx->find_handle)
++                FindClose(ctx->find_handle);
++            ctx->find_handle = NULL;
++            if (!ctx->overlay_next)
++                return FALSE;
++            ctx->overlay_next = FALSE;
++            ctx->in_overlay = TRUE;
++            ctx->find_handle = FindFirstFileW(ctx->overlay_search, &ctx->find_data);
++            if (ctx->find_handle == INVALID_HANDLE_VALUE)
++                ctx->find_handle = NULL;
++            first = TRUE;
++            continue;
++        }
++        if (!wcscmp(ctx->find_data.cFileName, L".") || !wcscmp(ctx->find_data.cFileName, L".."))
++            continue;
++        if (ctx->in_overlay && !xbox_path_overlay_lists(ctx->listed, ctx->find_data.cFileName))
++            continue;
++        return TRUE;
++    }
++}
++
+ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
+     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
+     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation, ULONG Length,
+@@ -1005,6 +1038,7 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
+     PXBOX_ANSI_STRING FileName, BOOLEAN RestartScan)
+ {
+     DIR_CONTEXT* ctx;
++    BOOL first = FALSE;
+     PXBOX_FILE_DIRECTORY_INFORMATION entry;
+     (void)Event; (void)ApcRoutine; (void)ApcContext;
+ 
+@@ -1038,42 +1072,26 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
+             clean_path += 4;
+         ctx->is_disc = xbox_host_path_is_disc(clean_path);
+         /* An empty name matches everything: XAPI's FindFirstFile passes one for "*.*" */
++        WCHAR pattern_wide[MAX_PATH] = L"*";
+         if (FileName && FileName->Buffer && FileName->Length) {
+-            WCHAR pattern_wide[MAX_PATH];
+             MultiByteToWideChar(CP_ACP, 0, FileName->Buffer, FileName->Length,
+                                 pattern_wide, MAX_PATH);
+             pattern_wide[FileName->Length] = L'\0';
+-            swprintf_s(search_path, MAX_PATH, L"%s\\%s", clean_path, pattern_wide);
+-        } else {
+-            swprintf_s(search_path, MAX_PATH, L"%s\\*", clean_path);
+         }
++        swprintf_s(search_path, MAX_PATH, L"%s\\%s", clean_path, pattern_wide);
++        wcscpy_s(ctx->listed, MAX_PATH, clean_path);
++        ctx->in_overlay = FALSE;
++        ctx->overlay_next = xbox_path_overlay_search(clean_path, pattern_wide, ctx->overlay_search, MAX_PATH);
+         ctx->find_handle = FindFirstFileW(search_path, &ctx->find_data);
+-        if (ctx->find_handle == INVALID_HANDLE_VALUE) {
++        if (ctx->find_handle == INVALID_HANDLE_VALUE)
+             ctx->find_handle = NULL;
+-            IoStatusBlock->Status = STATUS_NO_MORE_FILES;
+-            return STATUS_NO_MORE_FILES;
+-        }
+         ctx->first_done = TRUE;
+-    } else {
+-        if (!FindNextFileW(ctx->find_handle, &ctx->find_data)) {
+-            FindClose(ctx->find_handle);
+-            ctx->find_handle = NULL;
+-            ctx->file_handle = NULL;
+-            IoStatusBlock->Status = STATUS_NO_MORE_FILES;
+-            return STATUS_NO_MORE_FILES;
+-        }
++        first = TRUE;
+     }
+-
+-    /* FATX enumeration never exposes the host's dot directories. */
+-    while (!wcscmp(ctx->find_data.cFileName, L".") ||
+-           !wcscmp(ctx->find_data.cFileName, L"..")) {
+-        if (!FindNextFileW(ctx->find_handle, &ctx->find_data)) {
+-            FindClose(ctx->find_handle);
+-            ctx->find_handle = NULL;
+-            ctx->file_handle = NULL;
+-            IoStatusBlock->Status = STATUS_NO_MORE_FILES;
+-            return STATUS_NO_MORE_FILES;
+-        }
++    if (!dir_advance(ctx, first)) {
++        ctx->file_handle = NULL;
++        IoStatusBlock->Status = STATUS_NO_MORE_FILES;
++        return STATUS_NO_MORE_FILES;
+     }
+ 
+     entry = (PXBOX_FILE_DIRECTORY_INFORMATION)FileInformation;
+diff --git a/src/kernel/kernel_path.c b/src/kernel/kernel_path.c
+index 4150e41..a4c7e93 100644
+--- a/src/kernel/kernel_path.c
++++ b/src/kernel/kernel_path.c
+@@ -432,6 +432,86 @@ BOOL xbox_path_confined(const WCHAR *host_path, const WCHAR *base)
+     return TRUE;
+ }
+ 
++static WCHAR s_overlay_sub[MAX_PATH];  /* the overlaid folder, under the game folder */
++static WCHAR s_overlay_dir[MAX_PATH];  /* the host folder whose entries show there */
++static int (*s_overlay_accept)(const WCHAR *name);
++
++void xbox_path_set_overlay(const WCHAR *game_sub, const WCHAR *host_dir, int (*accept)(const WCHAR *name))
++{
++    size_t n;
++    s_overlay_dir[0] = s_overlay_sub[0] = L'\0';
++    s_overlay_accept = NULL;
++    if (!game_sub || !host_dir || !accept || !GetFullPathNameW(host_dir, MAX_PATH, s_overlay_dir, NULL))
++        return;
++    n = wcslen(s_overlay_dir);
++    while (n > 3 && s_overlay_dir[n - 1] == L'\\')
++        s_overlay_dir[--n] = L'\0';
++    wcscpy_s(s_overlay_sub, MAX_PATH, game_sub);
++    s_overlay_accept = accept;
++}
++
++/* The overlaid folder's host path (no trailing separator), or FALSE without an overlay. */
++static BOOL overlay_folder(WCHAR *out)
++{
++    if (!s_overlay_dir[0])
++        return FALSE;
++    swprintf_s(out, MAX_PATH, L"%s\\%s", s_game_dir, s_overlay_sub);
++    return TRUE;
++}
++
++static BOOL path_exists(const WCHAR *path)
++{
++    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
++}
++
++BOOL xbox_path_overlay_search(const WCHAR *listed_dir, const WCHAR *pattern, WCHAR *out, DWORD size)
++{
++    WCHAR folder[MAX_PATH];
++    if (!overlay_folder(folder) || _wcsicmp(listed_dir, folder))
++        return FALSE;
++    swprintf_s(out, size, L"%s\\%s", s_overlay_dir, pattern);
++    return TRUE;
++}
++
++BOOL xbox_path_overlay_lists(const WCHAR *listed_dir, const WCHAR *name)
++{
++    WCHAR own[MAX_PATH];
++    if (!s_overlay_accept || !s_overlay_accept(name))
++        return FALSE;
++    swprintf_s(own, MAX_PATH, L"%s\\%s", listed_dir, name);
++    return !path_exists(own);
++}
++
++/* A translated game-folder path whose first name under the overlaid folder belongs to the overlay
++ * (accepted, missing from the game folder, present in the overlay) is pointed at the overlay. */
++static BOOL overlay_redirect(WCHAR *path, DWORD size)
++{
++    WCHAR folder[MAX_PATH], entry[MAX_PATH], out[MAX_PATH];
++    const WCHAR *name, *end;
++    size_t n, len;
++    if (!overlay_folder(folder))
++        return FALSE;
++    n = wcslen(folder);
++    if (_wcsnicmp(path, folder, n) || path[n] != L'\\')
++        return FALSE;
++    name = path + n + 1;
++    end = wcschr(name, L'\\');
++    len = end ? (size_t)(end - name) : wcslen(name);
++    if (!len || len >= MAX_PATH)
++        return FALSE;
++    wcsncpy_s(entry, MAX_PATH, name, len);
++    if (!xbox_path_overlay_lists(folder, entry))
++        return FALSE;
++    swprintf_s(out, MAX_PATH, L"%s\\%s", s_overlay_dir, entry);
++    if (!path_exists(out))
++        return FALSE;
++    swprintf_s(out, MAX_PATH, L"%s\\%s%s", s_overlay_dir, entry, end ? end : L"");
++    if (!xbox_path_confined(out, s_overlay_dir))
++        return FALSE;
++    wcscpy_s(path, size, out);
++    return TRUE;
++}
++
+ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, DWORD buf_size)
+ {
+     const char*  remainder = NULL;
+@@ -512,6 +592,8 @@ translate:
+             xbox_log(XBOX_LOG_WARN, XBOX_LOG_PATH, "Xbox path leaves its folder, refused: %s", xbox_path);
+             return FALSE;
+         }
++        if (base_dir == s_game_dir && overlay_redirect(host_path_buf, buf_size))
++            xbox_log(XBOX_LOG_DEBUG, XBOX_LOG_PATH, "%s -> overlay %S", xbox_path, host_path_buf);
+ 
+         XBOX_TRACE(XBOX_LOG_PATH, "%s -> %S", xbox_path, host_path_buf);
+         xbox_remember_host_path(host_path_buf);

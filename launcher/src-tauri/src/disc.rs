@@ -186,6 +186,48 @@ pub fn check(path: &Path, source: Option<&Path>) -> DiscCheck {
     out
 }
 
+/// the two Predator files the game reads (predator-disc, docs/rendering.md)
+const PREDATOR_FILES: [&str; 2] = ["common.fat", "common.dat"];
+
+/// A Far Cry Instincts Predator disc for predator-disc (backlog 111): a folder that holds common.fat and
+/// common.dat is used as it is; from an image of the Xbox 360 disc the two are copied into `into`.
+pub fn predator(path: &Path, into: &Path) -> Result<std::path::PathBuf, String> {
+    let not_predator = "This is an original Xbox disc. Choose the Xbox 360 disc of Far Cry Instincts Predator.";
+    if path.is_dir() {
+        if path.join("default.xbe").exists() {
+            return Err(not_predator.into());
+        }
+        let missing: Vec<&str> = PREDATOR_FILES.iter().copied().filter(|n| !path.join(n).is_file()).collect();
+        if !missing.is_empty() {
+            return Err(format!("This folder has no {}. Choose the folder with the Predator disc's files.", missing.join(" or ")));
+        }
+        return Ok(path.to_path_buf());
+    }
+    let mut f = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let files = root_files(&mut f)?;
+    let find = |want: &str| files.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(want));
+    if find("default.xbe").is_some() {
+        return Err(not_predator.into());
+    }
+    if find("default.xex").is_none() {
+        return Err("This disc is not Far Cry Instincts Predator (it has no default.xex).".into());
+    }
+    std::fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
+    for name in PREDATOR_FILES {
+        let &(_, offset, size) = find(name).ok_or(format!("This disc has no {name}: it is not Far Cry Instincts Predator."))?;
+        let part = into.join(format!("{name}.part"));
+        f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+        let mut out = File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+        let copied = std::io::copy(&mut (&mut f).take(size), &mut out).map_err(|e| format!("copying {name}: {e}"))?;
+        if copied != size {
+            return Err(format!("The disc image ends inside {name}: it is incomplete."));
+        }
+        drop(out);
+        std::fs::rename(&part, into.join(name)).map_err(|e| e.to_string())?;
+    }
+    Ok(into.to_path_buf())
+}
+
 fn capitalise(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
@@ -271,6 +313,37 @@ mod tests {
     fn another_game_is_named() {
         let c = check_image(&[("a.txt", vec![0; 10]), ("default.xbe", xbe(0x4D53_0004, 1, 1))]);
         assert!(c.message.contains("title 4D530004"), "{}", c.message);
+    }
+
+    #[test]
+    fn a_predator_image_gives_its_two_files() {
+        let dir = std::env::temp_dir().join(format!("fci-predator-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let iso = dir.join("predator.iso");
+        let (fat, dat) = (vec![7u8; 3000], vec![9u8; 5000]);
+        std::fs::write(&iso, image(&[("default.xex", vec![1; 10]), ("common.fat", fat.clone()), ("common.dat", dat.clone())])).unwrap();
+        let out = predator(&iso, &dir.join("out")).unwrap();
+        assert_eq!(std::fs::read(out.join("common.fat")).unwrap(), fat);
+        assert_eq!(std::fs::read(out.join("common.dat")).unwrap(), dat);
+        // the folder it made is accepted as it is
+        assert_eq!(predator(&out, &dir.join("unused")).unwrap(), out);
+        std::fs::write(&iso, image(&[("default.xbe", xbe(0x5553_0060, 1, 1)), ("common.fat", vec![1])])).unwrap();
+        assert!(predator(&iso, &dir.join("x")).unwrap_err().contains("original Xbox"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// FCI_PREDATOR_ISO=<image> FCI_PREDATOR_FILES=<its extracted folder> cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn a_real_predator_image() {
+        let (iso, files) = (std::env::var("FCI_PREDATOR_ISO").unwrap(), std::env::var("FCI_PREDATOR_FILES").unwrap());
+        let out = std::env::temp_dir().join(format!("fci-predator-real-{}", std::process::id()));
+        let dir = predator(Path::new(&iso), &out).unwrap();
+        for name in PREDATOR_FILES {
+            assert!(std::fs::read(dir.join(name)).unwrap() == std::fs::read(Path::new(&files).join(name)).unwrap(), "{name}");
+        }
+        assert_eq!(predator(Path::new(&files), &out).unwrap(), Path::new(&files));
+        std::fs::remove_dir_all(&out).unwrap();
     }
 
     #[test]

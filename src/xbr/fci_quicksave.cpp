@@ -260,6 +260,13 @@ bool PostText(X86Context& ctx, const char* text)
     return true;
 }
 
+std::string CurrentLevel()
+{
+    const Title* title = RunningTitle();
+    uint32_t object = title ? kernel::R32(title->object) : 0;
+    return object ? GuestName(object + title->level_name) : std::string{};
+}
+
 void Execute(X86Context& ctx, int is_load)
 {
     const Title* t = RunningTitle();
@@ -318,3 +325,6 @@ void PostControl(X86Context& ctx, const char* text)
 extern "C" void fci_quicksave_queue_post(const char* text) { QueuePost(text); }
 
 }   // namespace fci_quicksave
+
+// the notice for C code (fci_record.c)
+extern "C" void fci_show_notice(const char* msg) { fci_quicksave::ShowNotice(msg); }

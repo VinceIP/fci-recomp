@@ -1,0 +1,1023 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "fci-recomp",
+  "repo": "VinceIP/fci-recomp",
+  "inputs": [
+    {
+      "role": "disc",
+      "optional": true,
+      "formats": [
+        {
+          "type": "file",
+          "extensions": []
+        },
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "default.xbe",
+        "xdvdfs": "default.xbe"
+      },
+      "id": "disc1",
+      "label": "Far Cry Instincts disc",
+      "help": "Your Far Cry Instincts Xbox disc image (an XISO or a full dump), or a folder with the disc's files."
+    },
+    {
+      "role": "disc",
+      "optional": true,
+      "formats": [
+        {
+          "type": "file",
+          "extensions": []
+        },
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "default.xbe",
+        "xdvdfs": "default.xbe"
+      },
+      "id": "disc2",
+      "label": "Far Cry Instincts Evolution disc",
+      "help": "Your Far Cry Instincts Evolution Xbox disc image (an XISO or a full dump), or a folder with the disc's files."
+    }
+  ],
+  "prepare": {
+    "program": [
+      "python/python.exe"
+    ],
+    "args": [
+      "fci-recomp.py",
+      "setup",
+      "--disc1={input:disc1}",
+      "--disc2={input:disc2}"
+    ],
+    "label": "Build the games",
+    "done": [
+      "FarCryInstincts/FarCryInstincts.exe",
+      "FarCryEvolution/FarCryEvolution.exe"
+    ],
+    "env": {
+      "RECOMPLAUNCHER": "1"
+    }
+  },
+  "start": {
+    "program": [
+      "python/pythonw.exe"
+    ],
+    "args": [
+      "tools/play.py"
+    ]
+  },
+  "config": [
+    {
+      "format": "ini",
+      "id": "fci",
+      "file": [
+        {
+          "path": "FarCryInstincts/fci.ini"
+        }
+      ]
+    },
+    {
+      "format": "ini",
+      "id": "evo",
+      "file": [
+        {
+          "path": "FarCryEvolution/fci.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "display-borderless",
+      "label": "Fullscreen",
+      "help": "Borderless fullscreen. Alt+Enter also toggles it in-game.",
+      "in": "fci",
+      "group": "Display",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "No",
+          "set": {
+            "display-borderless": "0"
+          }
+        },
+        {
+          "label": "Yes",
+          "set": {
+            "display-borderless": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "display-aspect",
+      "label": "Aspect ratio",
+      "help": "The 3D view's shape; auto follows the window.",
+      "in": "fci",
+      "group": "Display",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "4:3",
+          "set": {
+            "display-aspect": "4:3"
+          }
+        },
+        {
+          "label": "16:9",
+          "set": {
+            "display-aspect": "16:9"
+          }
+        },
+        {
+          "label": "16:10",
+          "set": {
+            "display-aspect": "16:10"
+          }
+        },
+        {
+          "label": "21:9",
+          "set": {
+            "display-aspect": "21:9"
+          }
+        },
+        {
+          "label": "32:9",
+          "set": {
+            "display-aspect": "32:9"
+          }
+        },
+        {
+          "label": "Auto",
+          "set": {
+            "display-aspect": "auto"
+          }
+        }
+      ]
+    },
+    {
+      "id": "display-fov",
+      "label": "Field of view",
+      "help": "Vertical field of view in degrees; Game keeps the original.",
+      "in": "fci",
+      "group": "Display",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "Game",
+          "set": {
+            "display-fov": "0"
+          }
+        },
+        {
+          "label": "60",
+          "set": {
+            "display-fov": "60"
+          }
+        },
+        {
+          "label": "70",
+          "set": {
+            "display-fov": "70"
+          }
+        },
+        {
+          "label": "75",
+          "set": {
+            "display-fov": "75"
+          }
+        },
+        {
+          "label": "80",
+          "set": {
+            "display-fov": "80"
+          }
+        },
+        {
+          "label": "90",
+          "set": {
+            "display-fov": "90"
+          }
+        },
+        {
+          "label": "100",
+          "set": {
+            "display-fov": "100"
+          }
+        },
+        {
+          "label": "110",
+          "set": {
+            "display-fov": "110"
+          }
+        }
+      ]
+    },
+    {
+      "id": "display-frame-rate",
+      "label": "Frame rate",
+      "help": "Frames a second; above 30 is experimental.",
+      "in": "fci",
+      "group": "Display",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "30",
+          "set": {
+            "display-frame-rate": "30"
+          }
+        },
+        {
+          "label": "60",
+          "set": {
+            "display-frame-rate": "60"
+          }
+        },
+        {
+          "label": "120",
+          "set": {
+            "display-frame-rate": "120"
+          }
+        },
+        {
+          "label": "144",
+          "set": {
+            "display-frame-rate": "144"
+          }
+        },
+        {
+          "label": "Unlimited",
+          "set": {
+            "display-frame-rate": "0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "engine-update-cap",
+      "label": "Engine at 30 Hz",
+      "help": "Keeps physics and AI at the original rate above 30 fps.",
+      "in": "fci",
+      "group": "Display",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "Yes",
+          "set": {
+            "engine-update-cap": "1"
+          }
+        },
+        {
+          "label": "No",
+          "set": {
+            "engine-update-cap": "0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "display-vsync",
+      "label": "VSync",
+      "help": "Present in step with the display: no tearing.",
+      "in": "fci",
+      "group": "Display",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "display-vsync": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "display-vsync": "0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "display-show-fps",
+      "label": "Show FPS",
+      "help": "The frame rate in the window's title.",
+      "in": "fci",
+      "group": "Display",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "display-show-fps": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "display-show-fps": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "skip-intro-movies",
+      "label": "Skip intro movies",
+      "help": "Starts at the title screen.",
+      "in": "fci",
+      "group": "Display",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "No",
+          "set": {
+            "skip-intro-movies": "0"
+          }
+        },
+        {
+          "label": "Yes",
+          "set": {
+            "skip-intro-movies": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-res-scale",
+      "label": "Resolution scale",
+      "help": "Internal resolution as a multiple of 640x480.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "gfx-res-scale": "auto"
+          }
+        },
+        {
+          "label": "1",
+          "set": {
+            "gfx-res-scale": "1"
+          }
+        },
+        {
+          "label": "1.5",
+          "set": {
+            "gfx-res-scale": "1.5"
+          }
+        },
+        {
+          "label": "2",
+          "set": {
+            "gfx-res-scale": "2"
+          }
+        },
+        {
+          "label": "2.5",
+          "set": {
+            "gfx-res-scale": "2.5"
+          }
+        },
+        {
+          "label": "3",
+          "set": {
+            "gfx-res-scale": "3"
+          }
+        },
+        {
+          "label": "4",
+          "set": {
+            "gfx-res-scale": "4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-aa",
+      "label": "Anti-aliasing",
+      "help": "Smooths jagged edges.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "gfx-aa": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "gfx-aa": "0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-anisotropic-filtering",
+      "label": "Texture filtering",
+      "help": "Anisotropic filtering: sharper textures at an angle.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "16x",
+          "set": {
+            "gfx-anisotropic-filtering": "16"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "gfx-anisotropic-filtering": "8"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "gfx-anisotropic-filtering": "4"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "gfx-anisotropic-filtering": "2"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "gfx-anisotropic-filtering": "0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-ssao",
+      "label": "Ambient occlusion",
+      "help": "Shades creases and corners.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "gfx-ssao": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "gfx-ssao": "0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-ssao-strength",
+      "label": "Occlusion strength",
+      "help": "How dark the ambient occlusion is.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "1.2",
+          "set": {
+            "gfx-ssao-strength": "1.2"
+          }
+        },
+        {
+          "label": "0.6",
+          "set": {
+            "gfx-ssao-strength": "0.6"
+          }
+        },
+        {
+          "label": "0.9",
+          "set": {
+            "gfx-ssao-strength": "0.9"
+          }
+        },
+        {
+          "label": "1.5",
+          "set": {
+            "gfx-ssao-strength": "1.5"
+          }
+        },
+        {
+          "label": "2",
+          "set": {
+            "gfx-ssao-strength": "2"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-ssao-radius",
+      "label": "Occlusion radius",
+      "help": "How far the ambient occlusion reaches, in metres.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "1.5",
+          "set": {
+            "gfx-ssao-radius": "1.5"
+          }
+        },
+        {
+          "label": "0.75",
+          "set": {
+            "gfx-ssao-radius": "0.75"
+          }
+        },
+        {
+          "label": "1",
+          "set": {
+            "gfx-ssao-radius": "1"
+          }
+        },
+        {
+          "label": "2",
+          "set": {
+            "gfx-ssao-radius": "2"
+          }
+        },
+        {
+          "label": "3",
+          "set": {
+            "gfx-ssao-radius": "3"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-shadow-scale",
+      "label": "Shadow detail",
+      "help": "Sun shadow resolution, a multiple of the original.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "gfx-shadow-scale": "auto"
+          }
+        },
+        {
+          "label": "1",
+          "set": {
+            "gfx-shadow-scale": "1"
+          }
+        },
+        {
+          "label": "2",
+          "set": {
+            "gfx-shadow-scale": "2"
+          }
+        },
+        {
+          "label": "3",
+          "set": {
+            "gfx-shadow-scale": "3"
+          }
+        },
+        {
+          "label": "4",
+          "set": {
+            "gfx-shadow-scale": "4"
+          }
+        },
+        {
+          "label": "6",
+          "set": {
+            "gfx-shadow-scale": "6"
+          }
+        },
+        {
+          "label": "8",
+          "set": {
+            "gfx-shadow-scale": "8"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-shadow-filter",
+      "label": "Soft shadows",
+      "help": "Softer shadow edges.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "gfx-shadow-filter": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "gfx-shadow-filter": "0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-fog",
+      "label": "Fog",
+      "help": "Volumetric fog is experimental: light shafts and haze, thicker.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "Original",
+          "set": {
+            "gfx-fog": "0"
+          }
+        },
+        {
+          "label": "Volumetric",
+          "set": {
+            "gfx-fog": "3"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-water",
+      "label": "Water",
+      "help": "Enhanced and modern add waves and depth; Predator needs your Predator disc (predator-disc in fci.ini).",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "Original",
+          "set": {
+            "gfx-water": "0"
+          }
+        },
+        {
+          "label": "Enhanced",
+          "set": {
+            "gfx-water": "1"
+          }
+        },
+        {
+          "label": "Modern",
+          "set": {
+            "gfx-water": "2"
+          }
+        },
+        {
+          "label": "Predator",
+          "set": {
+            "gfx-water": "3"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-water-reflection",
+      "label": "Water reflection",
+      "help": "Sharpness of water reflections (original 1); higher costs more.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "1",
+          "set": {
+            "gfx-water-reflection": "1"
+          }
+        },
+        {
+          "label": "2",
+          "set": {
+            "gfx-water-reflection": "2"
+          }
+        },
+        {
+          "label": "3",
+          "set": {
+            "gfx-water-reflection": "3"
+          }
+        },
+        {
+          "label": "4",
+          "set": {
+            "gfx-water-reflection": "4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-bloom",
+      "label": "Bloom",
+      "help": "The game's glow around bright light and sky.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "gfx-bloom": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "gfx-bloom": "0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-player-shadow",
+      "label": "Player shadow",
+      "help": "You cast a shadow, as in the prototype builds.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "gfx-player-shadow": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "gfx-player-shadow": "0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-damage-blur",
+      "label": "Damage blur",
+      "help": "Blur the screen briefly when you take damage, as the Xbox did.",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "gfx-damage-blur": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "gfx-damage-blur": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-object-draw-distance",
+      "label": "Draw distance",
+      "help": "How far away objects are still drawn (original 48).",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "64",
+          "set": {
+            "gfx-object-draw-distance": "64"
+          }
+        },
+        {
+          "label": "48",
+          "set": {
+            "gfx-object-draw-distance": "48"
+          }
+        },
+        {
+          "label": "96",
+          "set": {
+            "gfx-object-draw-distance": "96"
+          }
+        },
+        {
+          "label": "128",
+          "set": {
+            "gfx-object-draw-distance": "128"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-object-lod-distance",
+      "label": "Object detail",
+      "help": "How far objects keep their detailed models (original 8).",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "16",
+          "set": {
+            "gfx-object-lod-distance": "16"
+          }
+        },
+        {
+          "label": "8",
+          "set": {
+            "gfx-object-lod-distance": "8"
+          }
+        },
+        {
+          "label": "24",
+          "set": {
+            "gfx-object-lod-distance": "24"
+          }
+        },
+        {
+          "label": "32",
+          "set": {
+            "gfx-object-lod-distance": "32"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-foliage-lod",
+      "label": "Foliage detail",
+      "help": "How far plants stay 3D before turning flat (original 7.2).",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "16",
+          "set": {
+            "gfx-foliage-lod": "16"
+          }
+        },
+        {
+          "label": "7.2",
+          "set": {
+            "gfx-foliage-lod": "7.2"
+          }
+        },
+        {
+          "label": "24",
+          "set": {
+            "gfx-foliage-lod": "24"
+          }
+        },
+        {
+          "label": "32",
+          "set": {
+            "gfx-foliage-lod": "32"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gfx-grass-distance",
+      "label": "Grass distance",
+      "help": "How far grass is drawn, in metres (original 30 at most).",
+      "in": "fci",
+      "group": "Graphics",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "64",
+          "set": {
+            "gfx-grass-distance": "64"
+          }
+        },
+        {
+          "label": "Original",
+          "set": {
+            "gfx-grass-distance": "0"
+          }
+        },
+        {
+          "label": "40",
+          "set": {
+            "gfx-grass-distance": "40"
+          }
+        },
+        {
+          "label": "50",
+          "set": {
+            "gfx-grass-distance": "50"
+          }
+        },
+        {
+          "label": "80",
+          "set": {
+            "gfx-grass-distance": "80"
+          }
+        },
+        {
+          "label": "96",
+          "set": {
+            "gfx-grass-distance": "96"
+          }
+        }
+      ]
+    },
+    {
+      "id": "audio-reverb",
+      "label": "Room reverb",
+      "help": "The echo of rooms, caves and tunnels, as the Xbox's sound chip made it.",
+      "in": "fci",
+      "group": "Audio",
+      "advanced": false,
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "audio-reverb": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "audio-reverb": "0"
+          }
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "id": "Display"
+    },
+    {
+      "id": "Graphics"
+    },
+    {
+      "id": "Audio"
+    }
+  ],
+  "exit_codes": {
+    "0": "ok",
+    "2": "The game did not start; see its log.",
+    "3": "The game crashed (a host exception); see its log.",
+    "81": "Unresolved indirect call (a gap in the recompilation); see the log.",
+    "82": "Indirect call to non-code; see the log.",
+    "83": "Untranslated instruction; see the log.",
+    "84": "Undetected call target; see the log.",
+    "85": "Quarantined lift; see the log.",
+    "87": "A kernel service the recompiler does not bridge; see the log.",
+    "88": "A game thread stopped in the recompiler; see the log.",
+    "89": "Control ran off the end of a lifted function; see the log.",
+    "91": "A wait on an object the recompiler does not model; see the log.",
+    "97": "The game's own fatal error (KeBugCheck); see the log."
+  },
+  "games": [
+    {
+      "id": "fci",
+      "name": "Far Cry Instincts",
+      "args": [
+        "fci"
+      ],
+      "title_id": "55530008",
+      "inputs": [
+        "disc1"
+      ],
+      "saves": [
+        "{config}/fci-recomp/profile"
+      ]
+    },
+    {
+      "id": "evo",
+      "name": "Far Cry Instincts Evolution",
+      "args": [
+        "evo"
+      ],
+      "title_id": "55530060",
+      "inputs": [
+        "disc2"
+      ],
+      "saves": [
+        "{config}/fci-recomp/evolution/profile"
+      ]
+    }
+  ]
+}

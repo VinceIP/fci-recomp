@@ -4,6 +4,7 @@
 #include <dbghelp.h>
 #include <mmsystem.h>
 #include <stdio.h>
+#include <ctype.h>
 #include <stdlib.h>
 #include <stdint.h>
 
@@ -38,6 +39,33 @@ static void dump_guest(const char *why)
                 shown++;
             }
         }
+        fprintf(stderr, "\n");
+    }
+}
+
+/* RECOMP_FCI_OPEN_STACK=<text>: each guest path containing text (any case) prints the opening thread's guest
+ * stack code words, to find which game code opens a file */
+static const char *open_stack_match;
+
+static void open_stack_hook(const char *xbox_path)
+{
+    char low[512];
+    size_t i;
+    for (i = 0; i < sizeof low - 1 && xbox_path[i]; i++)
+        low[i] = (char)tolower((unsigned char)xbox_path[i]);
+    low[i] = 0;
+    if (!strstr(low, open_stack_match))
+        return;
+    fprintf(stderr, "[FCI] open-stack %s\n", xbox_path);
+    if (g_xbox_mem_offset && g_esp >= 0x1000 && g_esp < 0x7FFF0000u) {
+        const uint32_t *sp = (const uint32_t *)((uintptr_t)g_xbox_mem_offset + g_esp);
+        int shown = 0;
+        fprintf(stderr, "  guest stack code words (innermost first):");
+        for (i = 0; i < 1024 && shown < 40; i++)
+            if (sp[i] >= g_xbox_code_lo && sp[i] < g_xbox_code_hi) {
+                fprintf(stderr, " [%u]%08X", (unsigned)(i * 4), sp[i]);
+                shown++;
+            }
         fprintf(stderr, "\n");
     }
 }
@@ -141,7 +169,9 @@ static int load_file(const char *path, void **data, size_t *size)
  * fci-kinit.dll is a real image laid out that way, and its loaded header is copied there unchanged. */
 void fci_cpu_init(void);
 void fci_disk_init(const char *save_dir);
+void fci_instincts_maps_init(void);
 void fci_pak_log_init(void);
+void fci_gamelog_init(void);
 void fci_menu_log_init(void);
 void fci_exit_wait(void); /* fci_exit.c: a user exit waits for a save to finish */
 
@@ -322,6 +352,12 @@ int main(int argc, char **argv)
         if (cert + 0xB0 <= xbe_size)
             fci_xbe_version = *(const uint32_t *)((const char *)xbe + cert + 0xAC);
     }
+    {
+        /* Evolution only: import Predator maps. Before the USB host starts, whose few-second wait for the
+         * game a long import used up, leaving the pads unplugged */
+        extern void fci_predator_import(void);
+        fci_predator_import();
+    }
     if (!xbox_MemoryLayoutInit(xbe, xbe_size)) {
         fprintf(stderr, "[FCI] memory layout init failed\n");
         return 2;
@@ -350,8 +386,25 @@ int main(int argc, char **argv)
     /* every PsCreateSystemThreadEx creates a real host thread; the entry's own thread returns */
     xbox_SetThreadMode(XBOX_THREAD_MODE_SPAWN);
     xbox_path_init(argv[2], argv[3]);
+    {
+        static char match[128];
+        const char *m = getenv("RECOMP_FCI_OPEN_STACK");
+        if (m && *m) {
+            size_t i;
+            for (i = 0; i < sizeof match - 1 && m[i]; i++)
+                match[i] = (char)tolower((unsigned char)m[i]);
+            open_stack_match = match;
+            g_xbox_path_hook = open_stack_hook;
+        }
+    }
     fci_disk_init(argv[3]);
+    fci_instincts_maps_init(); /* Evolution: instincts-maps (fci_disk.c) */
+    {
+        extern void fci_record_boot(void); /* fci_record.c: input-recording's boot copy of the save */
+        fci_record_boot();
+    }
     fci_pak_log_init();  /* RECOMP_FCI_PAK_LOG (fci_disk.c): trace pak lookups and .dat reads */
+    fci_gamelog_init();  /* RECOMP_FCI_GAME_LOG (fci_game_log.c): mirror the game's log to stderr */
     fci_menu_log_init(); /* RECOMP_FCI_MENU_LOG (fci_menu.c): trace menu action dispatch */
     {
         /* Fixed disc time = the XBE TimeDate (0x114, UNIX s); heal a Z: cache stamped under a

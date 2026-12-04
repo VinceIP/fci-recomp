@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.4.0] - 2026-12-03
+
+### Added
+
+- Added support for playing on the 15 Far Cry Instincts multiplayer maps that were absent from Evolution. Requires an Instincts build (`instincts-maps`). Everyone in a multiplayer lobby needs the maps, and they cannot be downloaded from other players.
+- Added importing Far Cry Instincts Predator user maps into Evolution. Put Predator map files into `PredatorMaps` (create it if it doesn't exist) and they will appear in the map lists on the next game launch. Give the first import some time if the folder holds many maps.
+- Raised the Evolution map editor's limits for objects, vehicles, ladders, ziplines and mounted weapons to Predator's.
+- Added texture mod support. Replacement textures in `mods\<pack name>\textures\` replace the game's own. `texture-dump = 1` dumps the game's textures during gameplay for modders to edit.
+- Added water quality presets (`gfx-water`). "Enhanced" adds a second layer of animated waves to the original water. "Modern" adds a new water shader featuring refraction, depth color, caustics, shore foam, and realistic moving waves with foam on their crests that calm down in shallow water. The original water stays the default.
+- Added an experimental Predator water preset that ports Predator's water shading and textures from your own Far Cry Instincts Predator disc (`gfx-water`, `predator-disc`).
+- Added a water reflection resolution setting (`gfx-water-reflection`).
+- Added a grass distance setting (`gfx-grass-distance`) that lifts the original Xbox's 30 m limit.
+- Restored player-cast shadows (`gfx-player-shadow`), present in 2005 prototype builds but removed from the retail release. On by default.
+- Restored a damage blur effect (`gfx-damage-blur`), present in 2005 prototype builds but switched off in the retail release. The screen blurs briefly when you take damage. A subtle effect; off by default, and toggleable in settings.
+- Added input recording for developer debugging (`input-recording`). Press F6 (or L3+R3) to record a session. Ask an LLM to replay the recording to allow screen captures or memory traces at certain points.
+- Added a terrain detail setting (`gfx-terrain-distance`). Distant hill and cliff textures load at full detail at an expanded or unlimited range. On by default.
+- Improved the experimental volumetric fog (`gfx-fog`). The effect now renders on every map and adds more pleasing sun shafts and subtly drifting height fog. Toggle it on/off with F8 if it becomes bothersome.
+- Map editors and their drop-in mode now also inherit enhanced visual settings.
+- Cleaned up confusing options and wording related to logging in the launcher settings.
+- Added support for RecompLauncher.
+- Added an option in the launcher to provide a Far Cry Instincts Predator disc.
+- Added very early support for editing the built-in multiplayer maps in the map editor. Only in the code right now, not yet a user-facing feature.
+
+### Fixed
+
+- Restored the original Xbox's (subtle) room reverb effect and sound occlusion.
+- Fixed various rare edge cases in saves and the built-in GRAPHICS game menu.
+- Fixed a rare issue where the Start button would not register at the title screen after a slow startup.
+
 ## [0.3.0] - 2026-11-20
 
 ### Added

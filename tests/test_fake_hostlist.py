@@ -18,6 +18,23 @@ import urllib.request
 from fake_hostlist import DEFAULT_TURN_URL, Lobby, compare_builds, derive_id, make_handler
 
 
+def _ready(port, deadline=30.0):
+    """Wait until the server answers. The listening socket is bound before serve_forever runs,
+    so the first request can arrive before the accept loop starts (slow under load); the probe
+    is retried until it is answered, instead of assuming readiness."""
+    url = f"http://127.0.0.1:{port}/v1/hosts?title=evolution&version=3"
+    end = time.monotonic() + deadline
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=2) as resp:
+                resp.read()
+            return
+        except OSError:
+            if time.monotonic() > end:
+                raise AssertionError(f"the server on port {port} did not answer in {deadline:.0f} s")
+            time.sleep(0.05)
+
+
 def start_server(break_punch=False, secret=None, turn_user=None, turn_pass=None, turn_url=None):
     """Start the fake host list on a random port; return (port, server, lobby)."""
     lobby = Lobby(
@@ -32,7 +49,19 @@ def start_server(break_punch=False, secret=None, turn_user=None, turn_pass=None,
     port = server.server_address[1]
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
+    _ready(port)
     return port, server, lobby
+
+
+def wait_held(lobby, host_id, timeout=15.0):
+    """Wait until the host's long-poll is parked in the server. The poll thread may still be
+    connecting when a loaded machine schedules it late; a fixed sleep does not prove the poll is
+    held, and a connect fired before it lands in the queue instead of being delivered to it."""
+    end = time.monotonic() + timeout
+    while lobby.waiters.get(host_id) is None:
+        if time.monotonic() > end:
+            raise AssertionError("the long-poll was not held by the server in time")
+        time.sleep(0.02)
 
 
 def http_json(url, method="GET", body=None, headers=None):
@@ -116,7 +145,7 @@ def test_register_poll_connect():
 
         t = threading.Thread(target=do_poll, daemon=True)
         t.start()
-        time.sleep(0.2)  # the poll is now held
+        wait_held(lobby, host_id)
 
         # connect: the reply carries the host's endpoint and MAC
         gtoken = secrets.token_hex(32)
@@ -410,7 +439,7 @@ def test_break_punch_rewrites_connect_endpoint():
 
         t = threading.Thread(target=do_poll, daemon=True)
         t.start()
-        time.sleep(0.2)  # the poll is now held
+        wait_held(lobby, host_id)
 
         nonce = "fedcba9876543210fedcba9876543210"
         status, _ = http_json(
@@ -772,7 +801,7 @@ def test_unregister_releases_a_held_poll_and_clears_the_queue():
 
         t2 = threading.Thread(target=do_second_poll, daemon=True)
         t2.start()
-        time.sleep(0.2)  # the poll is now held
+        wait_held(lobby, host_id)
 
         # the host leaves: the held poll is released with an empty, successful poll
         status, body = http_json(f"{base}/v1/unregister", method="POST", body={"id": host_id, "token": host_token})
