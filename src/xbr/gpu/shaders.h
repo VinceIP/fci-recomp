@@ -14,10 +14,11 @@ struct TexInfo {
     uint8_t kind = kTexNone;
     uint8_t rect = 0;    // linear texture, coordinates in texels
     uint8_t shadow = 0;  // depth texture: 1 D24, 2 D16
-    uint8_t flags = 0;   // kTexWide; bits 0 and 1 are a backend extension's
+    uint8_t flags = 0;   // see kTexWide and kTexSceneFeedback; bits 0, 1, 3 and 4 are an extension's
 };
 enum : uint8_t {
     kTexWide = 4,  // an upscaled target shrunk by the pass: each tap averaged over console texels
+    kTexSceneFeedback = 32,  // the current scene before an opaque material pass that leaves depth alone
 };
 
 struct PixelKey {
@@ -61,14 +62,20 @@ struct ShaderHooks {
     virtual ~ShaderHooks() = default;
     // the cbuffer line for DrawConstants::ext
     virtual std::string Constants() const;
+    virtual std::string SharedFunctions() const { return {}; }
     // float4 shadow(Texture2D<float> t, SamplerComparisonState s, float2 uv, float z, int fmt, float2 px, float2 size)
     virtual std::string Shadow() const;
     // what spreadtap scales a render target's colour by
     virtual std::string ReadScale(const TexInfo&) const { return "1"; }
     // a cube sampled along dir at stage i, empty for a plain sample
     virtual std::string Cube(const TexInfo&, int, const std::string&) const { return {}; }
-    // after stage i's fetch
-    virtual std::string Fetched(const TexInfo&, int) const { return {}; }
+    // after stage i's fetch; mode is its PS_TEXTUREMODES value (0 for fixed function)
+    virtual std::string Fetched(const TexInfo&, int, uint32_t /*mode*/) const { return {}; }
+    // after the combiners made outc (fogged by the title), before the volume fog; scenec (t5) and scened (t6)
+    // hold what the extension's Behind gave the draw
+    virtual std::string Combined(const PixelKey&) const { return {}; }
+    // a vertex program's start, given its translated body: may change the inputs (i.v0 ...) it reads
+    virtual std::string ProgramStart(const std::string&) const { return {}; }
     // outc to the target, after the alpha test
     virtual std::string Output() const;
 };
@@ -86,7 +93,7 @@ struct DrawConstants {
     float bump[4][4];   // 00 01 10 11
     float bumpl[4][4];  // scale offset
     float wvp[16];      // fixed function
-    float ext[4];       // a backend extension's, declared by ShaderHooks::Constants
+    float ext[16];      // a backend extension's, four float4s declared by ShaderHooks::Constants
     float vol[4];       // FCI volume fog: near, 1/log(far/near), VZ, 1/wpm
     float volsize[4];   // FCI volume fog: host target width, height (a float4 in HLSL)
     float spread[4][4]; // kTexWide: tap step in uv, taps per axis

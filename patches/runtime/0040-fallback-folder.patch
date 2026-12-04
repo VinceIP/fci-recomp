@@ -1,0 +1,71 @@
+Subject: Fallback folder: files the game folder lacks open from a second host folder
+
+A project can derive files the game expects from the game's own data at run time (Evolution's map
+editor wants four time-of-day missions for every level it uses as a template, and the shipped
+multiplayer levels have none). xbox_path_set_fallback names a host folder; a game-folder path that
+names no file there opens from that folder when it has a file at the same relative path, confined
+to it. A file the game folder has always wins.
+
+---
+diff --git a/src/kernel/kernel.h b/src/kernel/kernel.h
+index 13965c3..43f516f 100644
+--- a/src/kernel/kernel.h
++++ b/src/kernel/kernel.h
+@@ -576,6 +576,9 @@ int xbox_host_path_is_disc(const xbox_host_char* host_path);
+  * name deep, read only), unless the game folder has that name itself. For data a title finds by listing
+  * a folder, such as another disc's levels. NULL host_dir removes it. */
+ void xbox_path_set_overlay(const WCHAR *game_sub, const WCHAR *host_dir, int (*accept)(const WCHAR *name));
++/* Files the game folder lacks open from this host folder when it has them at the same relative path
++ * (generated data a project derives from the game's own). */
++void xbox_path_set_fallback(const WCHAR *host_dir);
+ /* For a listed host folder: TRUE and the overlay's search path for pattern if it is the overlaid folder. */
+ BOOL xbox_path_overlay_search(const WCHAR *listed_dir, const WCHAR *pattern, WCHAR *out, DWORD size);
+ /* Whether a name from the overlay's listing shows in listed_dir (accepted, and not there already). */
+diff --git a/src/kernel/kernel_path.c b/src/kernel/kernel_path.c
+index a4c7e93..a4296f6 100644
+--- a/src/kernel/kernel_path.c
++++ b/src/kernel/kernel_path.c
+@@ -512,6 +512,34 @@ static BOOL overlay_redirect(WCHAR *path, DWORD size)
+     return TRUE;
+ }
+ 
++static WCHAR s_fallback_dir[MAX_PATH]; /* files the game folder lacks may come from here */
++
++void xbox_path_set_fallback(const WCHAR *host_dir)
++{
++    size_t n;
++    s_fallback_dir[0] = L'\0';
++    if (!host_dir || !GetFullPathNameW(host_dir, MAX_PATH, s_fallback_dir, NULL))
++        return;
++    n = wcslen(s_fallback_dir);
++    while (n > 3 && s_fallback_dir[n - 1] == L'\\')
++        s_fallback_dir[--n] = L'\0';
++}
++
++/* A translated game-folder path that names no file there, while the fallback folder has one at the same
++ * place, is pointed at the fallback folder. */
++static BOOL fallback_redirect(WCHAR *path, DWORD size)
++{
++    WCHAR out[MAX_PATH];
++    size_t n = wcslen(s_game_dir);
++    if (!s_fallback_dir[0] || _wcsnicmp(path, s_game_dir, n) || path[n] != L'\\' || path_exists(path))
++        return FALSE;
++    if (swprintf_s(out, MAX_PATH, L"%s%s", s_fallback_dir, path + n) < 0 || !path_exists(out) ||
++        !xbox_path_confined(out, s_fallback_dir))
++        return FALSE;
++    wcscpy_s(path, size, out);
++    return TRUE;
++}
++
+ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, DWORD buf_size)
+ {
+     const char*  remainder = NULL;
+@@ -594,6 +622,8 @@ translate:
+         }
+         if (base_dir == s_game_dir && overlay_redirect(host_path_buf, buf_size))
+             xbox_log(XBOX_LOG_DEBUG, XBOX_LOG_PATH, "%s -> overlay %S", xbox_path, host_path_buf);
++        else if (base_dir == s_game_dir && fallback_redirect(host_path_buf, buf_size))
++            xbox_log(XBOX_LOG_DEBUG, XBOX_LOG_PATH, "%s -> fallback %S", xbox_path, host_path_buf);
+ 
+         XBOX_TRACE(XBOX_LOG_PATH, "%s -> %S", xbox_path, host_path_buf);
+         xbox_remember_host_path(host_path_buf);

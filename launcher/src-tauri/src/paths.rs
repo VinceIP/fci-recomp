@@ -20,12 +20,13 @@ use crate::titles::{Title, TITLES};
 pub const SUGGESTED_ROOT: &str = r"C:\Games\fci-recomp";
 
 /// what a release zip holds beside the launcher (tests/test_package.py keeps this in step with the zip)
-pub const RELEASE_ENTRIES: [&str; 16] = [
+pub const RELEASE_ENTRIES: [&str; 17] = [
     "BuildEditor.cmd",
     "BuildGame.cmd",
     "CHANGELOG.md",
     "LICENSE",
     "README.md",
+    "recomplauncher.json",
     "THIRD_PARTY.md",
     "data",
     "deps",

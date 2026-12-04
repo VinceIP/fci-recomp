@@ -23,6 +23,8 @@ std::string TakePost();
 void PostControl(X86Context& ctx, const char* text);
 // Shows another host message (the fog toggle) the same way.
 void ShowNotice(const char* msg);
+// The running game's level, read with the guest lock held.
+std::string CurrentLevel();
 // The message to show now, empty when none or expired (any thread).
 std::string Notice();
 // A character's seven rows of five bits (bit 4 the left column); false when the font lacks it.

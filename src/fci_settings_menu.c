@@ -16,9 +16,10 @@
 
 const char *fci_config_option_of(const char *key); /* fci_config.c */
 const char *fci_config_ini_path(void);
-int fci_gfx_set(const char *key_value);  /* xbr/fci_enhance.cpp */
-int fci_cvar_set(const char *key_value); /* fci_cvars.c */
-int fci_input_evolution_game(void);      /* fci_input.c */
+int fci_gfx_set(const char *key_value);     /* xbr/fci_enhance.cpp */
+int fci_cvar_set(const char *key_value);    /* fci_cvars.c */
+int fci_terrain_set(const char *key_value); /* fci_terrain.c */
+int fci_input_evolution_game(void);         /* fci_input.c */
 
 /* ---- the settings ------------------------------------------------------------------------------- */
 
@@ -64,7 +65,27 @@ static const struct setting settings[] = {
          "Volumetric fog is experimental: light shafts and haze, thicker.",
          0,
          {"0|ORIGINAL", "3|VOLUMETRIC"}},
+        {"gfx-water",
+         "WATER",
+         "Enhanced and modern add waves and depth; Predator needs your disc (set in the launcher).",
+         1,
+         {"0|ORIGINAL", "1|ENHANCED", "2|MODERN", "3|PREDATOR"}},
+        {"gfx-water-reflection",
+         "WATER REFLECTION",
+         "Sharpness of water reflections (original 1); higher costs more.",
+         1,
+         {"1", "2", "3", "4"}},
         {"gfx-bloom", "BLOOM", "The game's glow around bright light and sky.", 1, {"1|ON", "0|OFF"}},
+        {"gfx-player-shadow",
+         "PLAYER SHADOW",
+         "You cast a shadow, as in the prototype builds.",
+         1,
+         {"1|ON", "0|OFF"}},
+        {"gfx-damage-blur",
+         "DAMAGE BLUR",
+         "Blur the screen briefly when you take damage, as the Xbox did.",
+         1,
+         {"0|OFF", "1|ON"}},
         {"gfx-object-draw-distance",
          "DRAW DISTANCE",
          "How far away objects are still drawn (original 48).",
@@ -80,6 +101,16 @@ static const struct setting settings[] = {
          "How far plants stay 3D before turning flat (original 7.2).",
          0,
          {"16", "7.2", "24", "32"}},
+        {"gfx-terrain-distance",
+         "TERRAIN DETAIL",
+         "Distant hills and cliffs at full detail instead of stand-ins.",
+         0,
+         {"full|FULL", "0|ORIGINAL", "256|256 M", "512|512 M"}},
+        {"gfx-grass-distance",
+         "GRASS DISTANCE",
+         "How far grass is drawn, in metres (original 30 at most).",
+         1,
+         {"64", "0|ORIGINAL", "40", "50", "80", "96"}},
         {"display-borderless",
          "FULLSCREEN",
          "Borderless fullscreen. Alt+Enter also toggles it.",
@@ -125,15 +156,34 @@ static const struct setting settings[] = {
          1,
          {"0|OFF", "1|ON"}},
         {"controls-mouse-keyboard", "MOUSE AND KEYBOARD", "Off: controllers only.", 1, {"1|ON", "0|OFF"}},
+        {"audio-reverb",
+         "ROOM REVERB",
+         "The echo of rooms, caves and tunnels, as the Xbox's sound chip made it.",
+         1,
+         {"1|ON", "0|OFF"}},
+        {"input-recording",
+         "INPUT RECORDING",
+         "Record your input for test runs; the record key (F6) or L3+R3 marks a start and a stop.",
+         1,
+         {"0|OFF", "1|ON"}},
+        {"debug-shadow-volume",
+         "SHADOW VOLUME",
+         "Outline the box the sun's shadows are drawn in (the prototype's debug view).",
+         0,
+         {"0|OFF", "1|ON"}},
 };
 #define N_SETTINGS (sizeof settings / sizeof *settings)
 
-/* the controls go in Controller Options; display and graphics on our page, each under its header */
-enum { SEC_CONTROLS, SEC_DISPLAY, SEC_GRAPHICS };
+/* the controls go in Controller Options; display, graphics, audio and debug on our page, each under its header */
+enum { SEC_CONTROLS, SEC_DISPLAY, SEC_GRAPHICS, SEC_AUDIO, SEC_DEBUG, N_HEADS = SEC_DEBUG - SEC_DISPLAY + 1 };
 static int section_of(const struct setting *s)
 {
     if (!strncmp(s->key, "controls-", 9))
         return SEC_CONTROLS;
+    if (!strncmp(s->key, "audio-", 6))
+        return SEC_AUDIO;
+    if (!strncmp(s->key, "debug-", 6) || !strcmp(s->key, "input-recording"))
+        return SEC_DEBUG;
     return strncmp(s->key, "gfx-", 4) ? SEC_DISPLAY : SEC_GRAPHICS;
 }
 #define PAGE_TITLE "GRAPHICS"
@@ -349,7 +399,7 @@ static void wstr_set(uint32_t p, const char *text)
 static uint32_t s_vtable;           /* our COption vtable: the base's methods, a no-op visit */
 static uint32_t s_list;             /* the list our objects are in */
 static uint32_t s_entry;            /* the DISPLAY AND GRAPHICS row */
-static uint32_t s_heads[2];         /* the page's DISPLAY and GRAPHICS header rows */
+static uint32_t s_heads[N_HEADS];   /* the page's DISPLAY, GRAPHICS, AUDIO and DEBUG header rows */
 static uint32_t s_opts[N_SETTINGS]; /* our rows, while the list holds them */
 static int s_index[N_SETTINGS];     /* the value each showed */
 static int s_chosen[N_SETTINGS];    /* 1 + the value picked this session (saved, maybe not yet in use) */
@@ -426,7 +476,7 @@ static void list_show(uint32_t list)
     gcall(addrs()->list_rows, (struct regs){0}, 1, &arg);
     if (s_entry)
         row_value(list, s_entry);
-    for (int k = 0; k < 2; k++)
+    for (int k = 0; k < N_HEADS; k++)
         if (s_heads[k])
             row_value(list, s_heads[k]);
     for (int i = 0; i < (int)N_SETTINGS; i++)
@@ -493,7 +543,7 @@ static void changed(int i, int index)
     int live = 0;
     if (env && !s->restart) {
         snprintf(kv, sizeof kv, "%s=%s", env, _stricmp(ini, "auto") ? ini : "");
-        live = fci_gfx_set(kv) || fci_cvar_set(kv);
+        live = fci_gfx_set(kv) || fci_cvar_set(kv) || fci_terrain_set(kv);
     }
     int saved = ini_save(s->key, ini);
     fprintf(stderr, "[FCI] settings menu: %s = %s (%s, %s)\n", s->key, ini, live ? "applied" : "at restart",
@@ -547,7 +597,9 @@ static void fill_settings(uint32_t list)
     forget_rows(list);
     int n = add_section(list, SEC_DISPLAY, "DISPLAY", "The window, frame rate and field of view.");
     n += add_section(list, SEC_GRAPHICS, "GRAPHICS",
-                     "Picture quality: resolution, lighting, shadows, fog and detail.");
+                     "Picture quality: resolution, lighting, shadows, fog, water and detail.");
+    n += add_section(list, SEC_AUDIO, "AUDIO", "Sound.");
+    n += add_section(list, SEC_DEBUG, "DEBUG", "Experiments and developer views from the prototype builds.");
     list_show(list);
     fprintf(stderr, "[FCI] settings menu: %d display and graphics settings shown\n", n);
 }
@@ -684,6 +736,10 @@ static int on_buttons(void (*body)(void), const char *where)
     MEM32(event + 4) = ACTION_CONTROLSETUP;
     body();
     MEM32(event + 4) = ACTION_GRAPHICS;
+    if (s_open_page) { /* the press did not open the screen: do not show our page next time */
+        s_open_page = 0;
+        fprintf(stderr, "[FCI] settings menu: GRAPHICS on the %s screen did not open the options\n", where);
+    }
     fprintf(stderr, "[FCI] settings menu: GRAPHICS chosen on the %s screen\n", where);
     return 1;
 }

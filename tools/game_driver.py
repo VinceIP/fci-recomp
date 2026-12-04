@@ -7,7 +7,9 @@ as long as the game does and no longer.
   wait:ingame           3D frames are being built steadily (gameplay, a cutscene, Jump In Map)
   wait:frames:<n>       n more frames presented
   wait:polls            the controllers are polled (the editor's menus, the title)
-  wait:replay           a RECOMP_FCI_PLAYBACK recording has played to its end (game time, src/fci_record.c)
+  wait:game:<s>         the game's clock has run s seconds since the step began (a level reload restarts it)
+  wait:replay[:<s>]     a RECOMP_FCI_PLAYBACK replay has played to its end (src/fci_record.c); s: its length
+  wait:quit[:<s>]       the game closes itself with exit code 0 (a replay that ends by quitting)
   sleep:<seconds>
   pad:<button>[+<button>][:<ms>]   live pad (RECOMP_PAD_LIVE syntax: a b x y start back lup rright ...)
   mouse:<dx>:<dy>       mouse motion in counts, as if captured (on foot: dx * 0.05 degrees of turn)
@@ -15,6 +17,7 @@ as long as the game does and no longer.
   post:<text>           a game command, posted at the next frame boundary (~ is a space)
   checkpoint:<L>:<N>    post:StartLevel level=<L> mission=<L> checkpoint=<N> (Story Resume's command)
   capture               the next presented frame, under capture/
+  close                 close the game's window, as Alt+F4 does (then wait:quit for it to end)
   dump:<name>           guest RAM now, memdump-<name>.bin
 
   python -B tools/game_driver.py <name> [--editor] [--save <fixture>] [--save-dir <folder>]
@@ -162,6 +165,28 @@ def keep_off_screen(child):
         time.sleep(0.05)
 
 
+def close_windows(child):
+    """post WM_CLOSE to the session's game windows, as Alt+F4 or the close button does; how many"""
+    import ctypes
+    import ctypes.wintypes as wt
+
+    user32 = ctypes.windll.user32
+    enum = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    folder, name, pid, found = Path(process_path(child.pid)).parent, ctypes.create_unicode_buffer(64), wt.DWORD(), []
+
+    def visit(h, _):
+        user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        user32.GetClassNameW(h, name, 64)
+        if name.value in ("FCIWholeFrame", "FciWhole") and Path(process_path(pid.value)).parent == folder:
+            found.append(h)
+        return True
+
+    user32.EnumWindows(enum(visit), 0)
+    for h in found:
+        user32.PostMessageW(h, 0x0010, 0, 0)  # WM_CLOSE
+    return len(found)
+
+
 class Game:
     def __init__(self, folder, editor=False, save=None, options=(), skip_intros=True, save_dir=None):
         self.folder = Path(folder)
@@ -263,9 +288,27 @@ class Game:
                     return len(hist) > 5 and hist[-1][1] - hist[0][1] >= 10
 
                 self.wait(steady, spec, timeout)
-            elif arg == "replay":  # game seconds left, so allow for a slow frame rate
-                left = self.status().get("replay_left", 0)
-                self.wait(lambda s: s.get("replay_left", -1) == 0, spec, max(timeout, 30 + 4 * left))
+            elif arg.split(":")[0] == "game":  # game seconds from now: the same moment at any frame rate
+                n = float(arg.split(":")[1])
+                clock = {"t0": self.status().get("game_s", 0.0)}
+
+                def passed(s):  # a clock that went back (a level load) counts from its new value
+                    t = s.get("game_s", 0.0)
+                    clock["t0"] = min(clock["t0"], t)
+                    return t - clock["t0"] >= n
+
+                self.wait(passed, spec, max(timeout, 30 + 4 * n))
+            elif arg.split(":")[0] == "replay":  # its length, or what is left of it now
+                left = float(arg.split(":")[1]) if ":" in arg else self.status().get("replay_left", 0)
+                self.wait(lambda s: s.get("replay_left", -1) == 0, spec, max(timeout, 60 + 1.5 * left))
+            elif arg.split(":")[0] == "quit":
+                left = float(arg.split(":")[1]) if ":" in arg else self.status().get("replay_left", 0)
+                try:
+                    self.child.wait(max(timeout, 60 + 1.5 * left))
+                except subprocess.TimeoutExpired:
+                    raise StepFailed(f"{spec}: the game did not close (last status {self.status()})") from None
+                if self.child.returncode != 0:
+                    raise StepFailed(f"{spec}: the game exited ({self.child.returncode})")
             elif arg.startswith("frames:"):
                 base = self.status().get("presents", 0)
                 n = int(arg.split(":")[1])
@@ -296,6 +339,9 @@ class Game:
             with open(self.control, "a") as f:
                 f.write(f"set {arg}\n")
             time.sleep(0.3)  # read within 100 ms, applied at the next present
+        elif kind == "close":
+            if not close_windows(self.child):
+                raise StepFailed(f"{spec}: no game window to close")
         elif kind == "capture":
             n = len(list((self.folder / "capture").iterdir()))
             with open(self.cap, "a") as f:

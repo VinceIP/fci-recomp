@@ -53,12 +53,15 @@ Evolution it resumed 22_duneb with a newer 21_dunea present (evoqs-cycle), so it
 
 - A prehook on sub_00056320 (Evolution sub_00042BA9): when the new name is not in the folder, the two `.fcs`
   are a level file and a checkpoint of that level, the level file is not the protected one and is not newer, the level file's
-  last-write time is set to the checkpoint's plus one second. The game then deletes the checkpoint itself.
-  Logged as `[FCI] saves: saving <name> with no level loaded: ...`.
+  last-write time is set to the checkpoint's plus ten seconds (FAT32 keeps times in 2 s steps). The game then
+  deletes the checkpoint itself. Logged as `[FCI] saves: saving <name> with no level loaded: ...`; when the
+  time read back is still not newer, `... is still not newer than ... after SetFileTime` as well.
 - At startup, `fci_saves_repair` walks `UDATA\*\*`. A profile with a level file and a checkpoint whose level
   file is missing gets the checkpoint moved to `<save dir>\save-backups\<title>-<profile>-<time>\` (never
   deleted) and a copy of the level file, `Backup_<level>.fcs`, a minute older than the level file, in its
-  place. The pair passes sign-in; Resume loads the newer level file. Logged as `[FCI] saves: profile ...`.
+  place. The copy comes first, so a failure leaves the profile with its files rather than a lone one. The pair
+  passes sign-in; Resume loads the newer level file. Logged as `[FCI] saves: profile ...`. A path too long
+  for MAX_PATH leaves that profile alone (logged).
 
 ## Runs (Z:\llm\fci-recomp: regress\drive and evo\regress\drive; stores regress\saves\<title>\b88-*)
 

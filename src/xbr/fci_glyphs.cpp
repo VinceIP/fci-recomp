@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "fci_glyphs.h"
+#include "kernel/kernel.h"
 
 extern "C" {
 int fci_input_on_kbm(void);
@@ -866,6 +867,23 @@ bool Patch(const gpu::TextureDesc& d, const gpu::FormatInfo& fi, uint32_t level,
             }
     }
     return true;
+}
+
+bool IsFontPage(const gpu::TextureDesc& d)
+{
+    if (d.cube || d.depth > 1 || gpu::Format(d.format).host != gpu::Host::BC2)
+        return false;
+    uint32_t bytes = gpu::LevelSize(d, 0);
+    const uint8_t* px = static_cast<const uint8_t*>(kernel::HostPtr(d.data));
+    for (const Font& f : kFonts)
+        for (int p = 0; p < 3; p++) {
+            const Page& pg = f.pages[p];
+            if (d.width != pg.w || d.height != pg.h || bytes < pg.bytes)
+                continue;
+            if (Fnv(px, pg.bytes) == pg.hash)
+                return true;
+        }
+    return false;
 }
 
 void Poll()

@@ -10,6 +10,7 @@
 #include <windows.h>
 
 extern uint64_t savelog_busy_ms(uint64_t now_ms, uint64_t quiet_ms); /* kernel_file.c */
+extern void fci_record_quit(void);                                   /* fci_record.c */
 
 #define FCI_EXIT_QUIET_MS 250  /* no save log line within this window: the save is done */
 #define FCI_EXIT_MAX_MS   3000 /* never wait longer than this */
@@ -21,8 +22,10 @@ static int s_busy_seen;  /* the save log was busy since the wait began */
  * their message loop's timer, the loopless paths call fci_exit_wait */
 void fci_exit_begin(void)
 {
-    if (!s_begin)
+    if (!s_begin) {
+        fci_record_quit(); /* the input recording ends with the quit (before the wait's clock starts) */
         s_begin = GetTickCount64();
+    }
 }
 
 /* 1 when the process may end: the save log is quiet, or the bound is reached (a line says it

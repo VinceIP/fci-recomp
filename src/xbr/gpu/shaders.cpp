@@ -71,7 +71,7 @@ const ShaderHooks& Hooks() {
     return g_shader_hooks ? *g_shader_hooks : plain;
 }
 
-std::string Common() { return kCommonHead + Hooks().Constants() + kCommonTail; }
+std::string Common() { return kCommonHead + Hooks().Constants() + kCommonTail + Hooks().SharedFunctions(); }
 
 // vertex programs
 
@@ -312,10 +312,16 @@ struct Ps {
         }
     }
 
-    std::string Input(In in, bool alpha) {
-        std::string r = Var(in.reg);
-        if (!alpha) r += in.chan ? ".aaa" : ".rgb";
-        else r += in.chan ? ".a" : ".b";
+    std::string Input(In in, bool alpha, bool final_alpha = false) {
+        std::string r;
+        // The final alpha can use the guest fog factor as coverage, independently of RGB fog.
+        if (final_alpha && in.reg == 3 && in.chan)
+            r = "saturate(i.fogamt)";
+        else {
+            r = Var(in.reg);
+            if (!alpha) r += in.chan ? ".aaa" : ".rgb";
+            else r += in.chan ? ".a" : ".b";
+        }
         switch (in.mod) {
             // PS_INPUTMAPPING
             case 0x00: return "max(" + r + ", 0)";
@@ -397,6 +403,19 @@ std::string DotInput(uint32_t map, uint32_t src) {
         case 3: return F("sbyte(t%u.rgb, 0, 256, 127)", src);         // two's complement
         default: return F("t%u.rgb", src);
     }
+}
+
+// The material pass multiplies its own scene copy by 2 * r0. Merely binding the scene at t3 is insufficient.
+bool ModulatesSceneFeedback(const PixelKey& k) {
+    if (!k.programmable || !k.wbuf || !(k.tex[3].flags & kTexSceneFeedback) || ((k.tex_modes >> 15) & 0x1F) != 1)
+        return false;
+    for (uint32_t i = 0; i < std::min<uint32_t>(k.count & 0xFF, 8); ++i) {
+        constexpr uint32_t inputs = 0xCCCB0000; // signed identity r0.rgb and t3.rgb, zero for C and D
+        constexpr uint32_t output = 0x100C0;   // write 2 * AB to r0.rgb
+        if (k.rgb_in[i] == inputs && k.rgb_out[i] == output)
+            return true;
+    }
+    return false;
 }
 
 // texture shader stage i, per its mode
@@ -579,7 +598,7 @@ std::string FfOp(uint32_t op, const std::string& a1, const std::string& a2, cons
 
 bool PixelKey::operator==(const PixelKey& o) const { return std::memcmp(this, &o, sizeof(*this)) == 0; }
 
-std::string ShaderHooks::Constants() const { return "    float4 ext;\n"; }
+std::string ShaderHooks::Constants() const { return "    float4 ext;\n    float4 ext_more[3];\n"; }
 
 std::string ShaderHooks::Shadow() const {
     return R"(// the sampler compares, a linear filter blends the four results like the console does
@@ -681,25 +700,26 @@ std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, 
     s += kVsHelpers;
     s += VsInputs(regs, decode);
     s += kVsPrologue;
+    std::string body;
     for (size_t n = 0; n + 4 <= prog.size(); n += 4) {
         Tok k{&prog[n]};
         uint32_t mac = k.f(1, 21, 4), ilu = k.f(1, 25, 3);
         if (mac || ilu) {
             std::string a = Src(k, 0, regs), b = Src(k, 1, regs), c = Src(k, 2, regs);
-            s += "    {\n";
-            if (mac) s += "        precise float4 mr = " + MacExpr(mac, a, b, c) + ";\n";
-            if (ilu) s += "        precise float4 ir = " + IluExpr(ilu, c) + ";\n";
+            body += "    {\n";
+            if (mac) body += "        precise float4 mr = " + MacExpr(mac, a, b, c) + ";\n";
+            if (ilu) body += "        precise float4 ir = " + IluExpr(ilu, c) + ";\n";
             uint32_t r = k.f(3, 20, 4), omask = k.f(3, 12, 4);
             if (mac == 13) {
-                s += "        a0 = mac_arl(mr.x);\n";
+                body += "        a0 = mac_arl(mr.x);\n";
             } else if (mac) {
                 uint32_t m = k.f(3, 24, 4);
                 if (ilu && r == 1) m = 0;
-                if (m && r <= 12) s += F("        %s.%s = mr.%s;\n", RegDest(r).c_str(), kMask[m], kMask[m]);
+                if (m && r <= 12) body += F("        %s.%s = mr.%s;\n", RegDest(r).c_str(), kMask[m], kMask[m]);
             }
             if (ilu) {
                 uint32_t m = k.f(3, 16, 4), ir = mac ? 1 : r;
-                if (m && ir <= 12) s += F("        %s.%s = ir.%s;\n", RegDest(ir).c_str(), kMask[m], kMask[m]);
+                if (m && ir <= 12) body += F("        %s.%s = ir.%s;\n", RegDest(ir).c_str(), kMask[m], kMask[m]);
             }
             bool use_ilu = k.f(3, 2, 1) == 1;
             if (omask && k.f(3, 11, 1) && ((use_ilu && ilu) || (!use_ilu && mac && mac != 13))) {
@@ -707,13 +727,14 @@ std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, 
                 const char* src = use_ilu ? "ir" : "mr";
                 if (kOut[o][0]) {
                     const char* msk = o == 5 ? kLanes[std::popcount(omask)] : kMask[omask];
-                    s += F("        %s.%s = %s.%s;\n", kOut[o], msk, src, msk);
+                    body += F("        %s.%s = %s.%s;\n", kOut[o], msk, src, msk);
                 }
             }
-            s += "    }\n";
+            body += "    }\n";
         }
         if (k.f(3, 0, 1)) break;  // last instruction
     }
+    s += Hooks().ProgramStart(body) + body;
     s += kVsEpilogue;
     return s;
 }
@@ -855,6 +876,7 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
 }
 
 std::string PixelHlsl(const PixelKey& k) {
+    const bool scene_detail = ModulatesSceneFeedback(k);
     std::string s = Common();
     s += PsHelpers();
     for (int i = 0; i < 4; i++) {
@@ -863,6 +885,33 @@ std::string PixelHlsl(const PixelKey& k) {
         s += F("%s tex%d : register(t%d);\n%s smp%d : register(s%d);\n", type, i, i, t.shadow ? "SamplerComparisonState" : "SamplerState", i, i);
     }
     s += "Texture3D<float4> fogvol : register(t4);\nSamplerState fogsmp : register(s4);\n";
+    s += "Texture2D<float4> scenec : register(t5);\nTexture2D<float> scened : register(t6);\n";
+    s += "Texture2D<float4> xtex0 : register(t7);\nTexture2D<float4> xtex1 : register(t8);\n"
+         "Texture2DArray<float4> xocean : register(t9);\nSamplerState xsmp : register(s5);\n";
+    s += R"(
+bool FogSkyDepth(float depth) { return depth <= 0.0 || depth >= 0.9999; }
+float4 FogVolumeAt(float2 pixel, float depth) {
+    float d = depth * 16777215.0 * vol.w;
+    float kf = vol.z * log(max(d, vol.x) / vol.x) * vol.y;
+    float slice = saturate((kf - 0.5) / vol.z);
+    return fogvol.SampleLevel(fogsmp, float3(pixel / volsize.xy, slice), 0);
+}
+float3 FogDesaturate(float3 color, float T) {
+    return lerp(color, dot(color, float3(0.299, 0.587, 0.114)).xxx, (1.0 - T) * ext.w);
+}
+float3 FogSurface(float3 color, float4 fog) {
+    return FogDesaturate(color, fog.a) * fog.a + fog.rgb;
+}
+)";
+    if (scene_detail)
+        s += R"(// Undo the fog of the same surface before applying the material again.
+float3 FogRemoveFromSurface(float3 color, float4 fog) {
+    float3 surface = saturate((color - fog.rgb) / max(fog.a, 1e-3));
+    float gray = dot(surface, float3(0.299, 0.587, 0.114));
+    float chroma = max(1.0 - (1.0 - fog.a) * ext.w, 1e-3);
+    return saturate(gray + (surface - gray) / chroma);
+}
+)";
     s += k.wbuf ? F("float4 main(VOut i, bool front : SV_IsFrontFace, out float odep : SV_Depth) : SV_Target {\n")
                 : F("float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n");
     // FCI: NV2A W-buffering stores w (the title scales it to the depth range) rather than z / w; offsets are
@@ -874,10 +923,16 @@ std::string PixelHlsl(const PixelKey& k) {
     s += "    if (misc.w == 0) v1 = float4(0, 0, 0, 1);\n";
     s += "    float4 fogin = float4(fogcolor.rgb, ext.y > 0.5 ? 1.0 : saturate(i.fogamt));\n";
     std::string body;
+    if (scene_detail)
+        body += R"(    bool fog_detail = ext.z > 0.5 && ext.z < 1.5 && wbuf.x > 0;
+    float4 detail_fog = fog_detail ? FogVolumeAt(i.pos.xy, i.wdep * wbuf.x) : float4(0, 0, 0, 1);
+)";
     if (k.programmable) {
         for (int i = 0; i < 4; i++) {
             body += TexFetch(k, i);
-            body += Hooks().Fetched(k.tex[i], i);
+            if (scene_detail && i == 3)
+                body += "    if (fog_detail) t3.rgb = FogRemoveFromSurface(t3.rgb, detail_fog);\n";
+            body += Hooks().Fetched(k.tex[i], i, (k.tex_modes >> (i * 5)) & 0x1F);
         }
         for (int i = 0; i < 4; i++) {
             uint32_t m = (k.tex_modes >> (i * 5)) & 0x1F;
@@ -906,7 +961,7 @@ std::string PixelHlsl(const PixelKey& k) {
             ps.f = ps.Input(ParseIn((k.final_efg >> 16) & 0xFF), false);
             std::string A = ps.Input(ParseIn(k.final_abcd >> 24), false), B = ps.Input(ParseIn((k.final_abcd >> 16) & 0xFF), false),
                         C = ps.Input(ParseIn((k.final_abcd >> 8) & 0xFF), false), D = ps.Input(ParseIn(k.final_abcd & 0xFF), false),
-                        G = ps.Input(ParseIn((k.final_efg >> 8) & 0xFF), true);
+                        G = ps.Input(ParseIn((k.final_efg >> 8) & 0xFF), true, true);
             body += "float4 outc;\n";
             body += "outc.rgb = " + D + " + lerp(" + C + ", " + B + ", " + A + ");\n";
             body += "outc.a = " + G + ";\n";
@@ -931,7 +986,7 @@ std::string PixelHlsl(const PixelKey& k) {
             else if (t.kind == kTexCube && !(cube = Hooks().Cube(t, i, F("tc%d.xyz", i))).empty()) body += F("float4 t%d = %s;\n", i, cube.c_str());
             else if (t.kind) body += F("float4 t%d = tex%d.Sample(smp%d, tc%d.xyz);\n", i, i, i, i);
             else body += F("float4 t%d = float4(1,1,1,1);\n", i);
-            body += Hooks().Fetched(t, i);
+            body += Hooks().Fetched(t, i, 0);
             if ((k.alphakill >> i) & 1) body += F("if (t%d.a == 0) discard;\n", i);
             const char* dst = f[8] == 5 ? "tmp" : "cur";
             std::string rgb = FfOp(f[0], FfArg(f[1], i, false), FfArg(f[2], i, false), FfArg(f[3], i, false), i, false);
@@ -944,6 +999,8 @@ std::string PixelHlsl(const PixelKey& k) {
     // FCI diagnostic XBE_PS_SHOW=v1: programmable combiners output their interpolated v1 (g, b, a as r, g, b)
     if (k.programmable && std::getenv("XBE_PS_SHOW") && !std::strcmp(std::getenv("XBE_PS_SHOW"), "v1"))
         body += "outc = float4(v1.g, v1.b, v1.a, 1);\n";
+    body += "bool fog_composited = false;\n";
+    body += Hooks().Combined(k);
     // FCI volume fog: sample the integrated volume at the pixel's depth
     // FCI: ext.z 6 (7 additive): the water's reflection, which the main volume does not cover; a mirrored
     // view's depth is the whole path camera-water-object, so it is fogged by that length (vol.y if no depth)
@@ -951,13 +1008,11 @@ std::string PixelHlsl(const PixelKey& k) {
         float d = wbuf.x != 0 ? i.wdep * wbuf.x * 16777215.0 * vol.w : vol.y;
         float t = exp(-vol.x * d);
         outc.rgb = ext.z > 6.5 ? outc.rgb * t : outc.rgb * t + volsize.rgb * (1.0 - t);
-    } else if (ext.z > 0.5 && wbuf.x != 0) {
-        float d = i.wdep * wbuf.x * 16777215.0 * vol.w;  // as the depth buffer: fixed function w is not in w-units
-        float kf = vol.z * log(max(d, vol.x) / vol.x) * vol.y;
-        float w = saturate((kf - 0.5) / vol.z);
-        float2 uv = i.pos.xy / volsize.xy;
-        float4 v = fogvol.SampleLevel(fogsmp, float3(uv, w), 0);
-        float3 cs = lerp(outc.rgb, dot(outc.rgb, float3(0.299, 0.587, 0.114)).xxx, (1.0 - v.a) * ext.w);
+    } else if (ext.z > 0.5 && wbuf.x != 0 && !fog_composited) {
+)";
+    body += scene_detail ? "        float4 v = detail_fog;\n"
+                         : "        float4 v = FogVolumeAt(i.pos.xy, i.wdep * wbuf.x);\n";
+    body += R"(        float3 cs = FogDesaturate(outc.rgb, v.a);
         outc.rgb = ext.z > 3.5 ? lerp(ext.z > 4.5 ? 0.5 : 1.0, outc.rgb, v.a)
                  : ext.z > 2.5 ? cs * v.a + v.rgb * outc.a
                  : ext.z > 1.5 ? cs * v.a : cs * v.a + v.rgb;

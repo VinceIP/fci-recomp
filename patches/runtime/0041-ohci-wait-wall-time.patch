@@ -1,0 +1,39 @@
+Subject: OHCI: wait 30 s of wall time for the title's USB driver, not 1500 ticks
+
+The host controller thread gives up when the title has not made the controller operational after a
+while; the comment says 30 s, counted as 1500 loop ticks. The tick is OHCI_TICK_MS (4 ms), so the limit
+was 6 s, and host work before the title starts its driver (Evolution's Predator map import with 80 or more
+maps) used it up: no pad arrived and the title screen ignored Start. The wait is now measured with
+GetTickCount64, and the log line gives the real milliseconds.
+
+---
+diff --git a/src/usb/ohci.c b/src/usb/ohci.c
+--- a/src/usb/ohci.c
++++ b/src/usb/ohci.c
+@@ -1020,7 +1020,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+      * dereferences null before it executes a line of its own body. That is
+      * what killed the process here, two interrupts in, with no fault report
+      * because the fault was in the runtime rather than in the title. */
+-    unsigned waited = 0;
++    ULONGLONG started = GetTickCount64(); /* the wait is wall time: ticks stretch */
+     int plugged = 0;
+     uint32_t last_status = 0;
+     unsigned repeats = 0;
+@@ -1053,7 +1053,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+         /* Operational is HCFS == 10b in bits 7:6. Interrupting a controller
+          * the driver has not started yet is not a test of anything. */
+         if ((control & 0xC0u) != 0x80u) {
+-            if (++waited > 1500)              /* 30 s and it never started */
++            if (GetTickCount64() - started > 30000)   /* 30 s and it never started */
+                 break;
+             continue;
+         }
+@@ -1079,7 +1079,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+             s_pad_present[0] = 1;
+             first_port = port;
+             fprintf(stderr, "  [OHCI0] operational after %u ms; device "
+-                            "arriving on port 1\n", waited * 20);
++                            "arriving on port 1\n", (unsigned)(GetTickCount64() - started));
+             fflush(stderr);
+         }
+ 

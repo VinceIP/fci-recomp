@@ -42,6 +42,7 @@
 #include "gpu/shaders.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
+#include "fci_texmods.h"
 #include "kernel/kernel.h"
 
 // FCI: the HUD remap at 16:10 (fci_display.c): the 16:9 layout fitted to the width
@@ -341,6 +342,7 @@ struct Tex {
     uint64_t frame = 0;
     uint64_t palette = 0;  // hash of the colours a P8 texture was decoded with
     uint8_t flags = 0;  // Extension::Decoded's
+    uint64_t rep = 0;  // the pack file in the resource (its name), 0 the guest's texture
 };
 
 struct PsoKey {
@@ -454,7 +456,12 @@ public:
     void Release(ComPtr<ID3D12Resource> r) override { CurrentFrame().garbage.push_back(std::move(r)); }
     D3D12_CPU_DESCRIPTOR_HANDLE View(const Target& t) override { return Cpu(rtv_heap_.Get(), t.view, rtv_inc_); }
     void Unbind() override { bound_rt_ = bound_ds_ = nullptr; }
-    void Capture(Target& t, const char* tag, float mul) override;
+    bool DispatchFogShadow(const char* hlsl, ID3D12Resource& scene_depth, DXGI_FORMAT depth_format,
+                           ID3D12Resource& shadow, const float* params, size_t count) override;
+    void Capture(Target& t, const char* tag, float mul, bool host_size) override;
+    bool Capturing() const override { return cap_ != nullptr; }
+    void CaptureRgba16f(ID3D12Resource& res, D3D12_RESOURCE_STATES& state, const char* tag) override;
+    Target* FindDepthTexture(const TextureDesc& d, int stage) override;
     float Scale() const override { return scale_y_; }
     void GuestSize(uint32_t& w, uint32_t& h) const override {
         w = guest_w_;
@@ -511,9 +518,15 @@ private:
         if (t.range != 1 && ext_) ext_->Resolve(*this, t);
     }
     // Pass, then its step
-    void Pass(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D3D12_CPU_DESCRIPTOR_HANDLE rh, uint32_t w,
+    bool Pass(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D3D12_CPU_DESCRIPTOR_HANDLE rh, uint32_t w,
               uint32_t h, ID3D12Resource* const src[4], const DXGI_FORMAT fmt[4], const float* p, size_t n,
               float blend) override;
+    bool DispatchVolume(const char* hlsl, const char* entry, ID3D12Resource& input, ID3D12Resource& output,
+                        const float p[4]) override;
+    bool CreateVolumePipeline(const char* hlsl, const char* entry);
+    bool CreateFogShadowPipelines(const char* hlsl);
+    ComPtr<ID3D12RootSignature> fog_shadow_root_;
+    ComPtr<ID3D12PipelineState> fog_shadow_clear_, fog_shadow_scatter_;
     ID3D12PipelineState* EnsurePassPipeline(const char* hlsl, const char* entry, DXGI_FORMAT rtv, float blend);
     // Draw, in call order, each callee right after its caller
     bool DepthCopy(const State& s);
@@ -529,9 +542,10 @@ private:
                                       DrawTextures& stages);
     ID3D12Resource* BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi,
                                      DrawTextures& stages);
-    bool CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, uint64_t key);
+    bool CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, uint64_t key,
+                       const fci_texmods::Loaded* rep = nullptr);
     void UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* p, const uint32_t* colours,
-                       bool same);
+                       bool same, const fci_texmods::Loaded* rep = nullptr);
     void UploadTextureLevel(Tex& tx, uint32_t f, uint32_t l, const std::vector<uint8_t>& px, uint32_t pitch);
     void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh);
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
@@ -586,7 +600,7 @@ private:
     void ApplySettings();
     ComPtr<ID3D12Resource> Shrink(ID3D12Resource* src, D3D12_RESOURCE_STATES& st, DXGI_FORMAT fmt, uint32_t w,
                                   uint32_t h, const ShrinkOptions& o = {});
-    bool ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::vector<uint8_t>& out);
+    bool ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::vector<uint8_t>& out, uint32_t pixel_bytes = 4);
     void CapStep(const Surface& rt);
     // a resource CapSave shrinks to w x h and writes, in state *state, colour times mul
     struct CapImage {
@@ -704,6 +718,8 @@ private:
     std::vector<uint32_t> free_rtv_;
     std::vector<uint32_t> free_dsv_;
     ComPtr<ID3D12RootSignature> root_;
+    ComPtr<ID3D12RootSignature> volume_root_;
+    ComPtr<ID3D12PipelineState> volume_pso_;
     std::unordered_map<uint64_t, ComPtr<ID3DBlob>> blobs_;
     std::unordered_map<uint64_t, uint64_t> shader_src_;  // vertex and pixel program keys to source hash
     // FCI: compiled shaders kept across sessions (RECOMP_FCI_XBR_SHADER_CACHE); empty: none
@@ -808,6 +824,7 @@ private:
         uint8_t* vc = nullptr;    // the draw's vertex shader constants in the frame's upload ring
         int32_t prev = -1;        // the matching draw of the frame before
         std::vector<float> orig;  // the constants as drawn (replays write blends into the ring)
+        float* clock = nullptr;   // its extension clock in the frame's upload ring (Extension::ClockSlot)
         std::vector<float> from;  // milestone 3: the match's, when the draw is blended
         std::bitset<192> pos;     // the registers its position depends on
         std::bitset<192> direct;  // those read by number, not through a0 (a bone palette is the object's)
@@ -839,6 +856,8 @@ private:
     } pace_;
     double shown_alpha_ = 0;
     uint8_t* last_vc_ = nullptr;
+    float* last_clock_ptr_ = nullptr;  // FCI: frame replay, the last draw's extension clock in the ring
+    float last_clock_ = 0, clock_now_ = 0, clock_before_ = 0, kept_clock_from_ = 0, kept_clock_to_ = 0;
     struct MatchStats {
         uint64_t frames = 0, draws = 0, exact = 0, loose = 0, duplicate = 0, changed = 0;
         uint64_t moved[4] = {};  // matched draws by the first 32 registers' change: < 1, < 10, < 100, more
@@ -1027,7 +1046,8 @@ void D3D12Backend::CreateHeaps() {
 bool D3D12Backend::CreateRootSignature() {
     D3D12_DESCRIPTOR_RANGE ranges[2] = {};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    ranges[0].NumDescriptors = 5;
+    ranges[0].NumDescriptors = 10;  // FCI: t4 the volume fog, t5 and t6 the scene behind (Extension::Behind), t7 and
+                                    // t8 Extra and t9 the generated ocean (a Texture2DArray)
     ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
     ranges[1].NumDescriptors = 5;
     D3D12_ROOT_PARAMETER params[4] = {};
@@ -1044,6 +1064,15 @@ bool D3D12Backend::CreateRootSignature() {
     D3D12_ROOT_SIGNATURE_DESC rsd{};
     rsd.NumParameters = 4;
     rsd.pParameters = params;
+    D3D12_STATIC_SAMPLER_DESC wrap{};   // FCI: s5, for the extension's textures (t7, t8): tiled, anisotropic
+    wrap.Filter = D3D12_FILTER_ANISOTROPIC;
+    wrap.AddressU = wrap.AddressV = wrap.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    wrap.MaxAnisotropy = 8;
+    wrap.MaxLOD = D3D12_FLOAT32_MAX;
+    wrap.ShaderRegister = 5;
+    wrap.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    rsd.NumStaticSamplers = 1;
+    rsd.pStaticSamplers = &wrap;
     rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     ComPtr<ID3DBlob> rs;
     ComPtr<ID3DBlob> err;
@@ -1303,6 +1332,7 @@ void D3D12Backend::Transition(ID3D12Resource* r, D3D12_RESOURCE_STATES& cur, D3D
 
 // a resized target gives back its view and its resources
 void D3D12Backend::ReleaseTarget(std::unordered_map<uint64_t, Target>::iterator it) {
+    if (ext_) ext_->TargetReleased(it->second);
     if (bound_rt_ == &it->second || bound_ds_ == &it->second) bound_rt_ = bound_ds_ = nullptr;
     if (bound_win_.parent == &it->second) bound_win_ = {};
     (it->second.depth ? free_dsv_ : free_rtv_).push_back(it->second.view);
@@ -1608,6 +1638,7 @@ void D3D12Backend::DrawDepthCopy(Target& src, Target& dst, ID3D12PipelineState* 
     Alloc cb = Upload(256, 256);
     DrawFullScreen(pso, cb.gpu, slot);
     dst.drawn = true;
+    ++dst.depth_revision;
     bound_rt_ = bound_ds_ = nullptr;
 }
 
@@ -1933,11 +1964,11 @@ ID3D12PipelineState* D3D12Backend::EnsurePassPipeline(const char* hlsl, const ch
     return pso.Get();
 }
 
-void D3D12Backend::Pass(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D3D12_CPU_DESCRIPTOR_HANDLE rh,
+bool D3D12Backend::Pass(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D3D12_CPU_DESCRIPTOR_HANDLE rh,
                         uint32_t w, uint32_t h, ID3D12Resource* const src[4], const DXGI_FORMAT fmt[4],
                         const float* p, size_t n, float blend) {
     ID3D12PipelineState* pso = EnsurePassPipeline(hlsl, entry, rtv, blend);
-    if (!pso) return;
+    if (!pso) return false;
     uint32_t slot = AllocSrvSlots(5);
     for (int i = 0; i < 4; i++) {
         D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
@@ -1968,6 +1999,136 @@ void D3D12Backend::Pass(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D3
     }
     DrawFullScreen(pso, cb.gpu, slot);
     bound_rt_ = bound_ds_ = nullptr;
+    return true;
+}
+
+bool D3D12Backend::DispatchVolume(const char* hlsl, const char* entry, ID3D12Resource& input,
+                                   ID3D12Resource& output, const float p[4]) {
+    if (!volume_pso_ && !CreateVolumePipeline(hlsl, entry)) return false;
+    auto extent = output.GetDesc();
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = input.GetDesc().Format;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture3D.MipLevels = 1;
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+    uav.Format = extent.Format;
+    uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
+    uav.Texture3D.WSize = extent.DepthOrArraySize;
+    const uint32_t slot = AllocSrvSlots(2);
+    dev_->CreateShaderResourceView(&input, &srv, Cpu(srv_heap_.Get(), slot, srv_inc_));
+    dev_->CreateUnorderedAccessView(&output, nullptr, &uav, Cpu(srv_heap_.Get(), slot + 1, srv_inc_));
+    cl_->SetComputeRootSignature(volume_root_.Get());
+    cl_->SetComputeRoot32BitConstants(0, 4, p, 0);
+    cl_->SetComputeRootDescriptorTable(1, Gpu(srv_heap_.Get(), slot, srv_inc_));
+    cl_->SetPipelineState(volume_pso_.Get());
+    cl_->Dispatch((uint32_t(extent.Width) + 7) / 8, (extent.Height + 7) / 8, 1);
+    return true;
+}
+
+bool D3D12Backend::CreateFogShadowPipelines(const char* hlsl) {
+    uint64_t hash;
+    ID3DBlob* clear = Compile(hlsl, "shaft_map_clear", "cs_5_0", hash);
+    ID3DBlob* scatter = Compile(hlsl, "shaft_map_scatter", "cs_5_0", hash);
+    if (!clear || !scatter) return false;
+
+    D3D12_DESCRIPTOR_RANGE ranges[2]{};
+    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
+    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 1, 0, 1};
+    D3D12_ROOT_PARAMETER params[2]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[0].Descriptor.ShaderRegister = 1;
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[1].DescriptorTable = {2, ranges};
+    D3D12_ROOT_SIGNATURE_DESC desc{};
+    desc.NumParameters = 2;
+    desc.pParameters = params;
+    ComPtr<ID3DBlob> sig;
+    if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &sig, nullptr))
+        || FAILED(dev_->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(),
+                                            IID_PPV_ARGS(&fog_shadow_root_))))
+        return false;
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
+    pso.pRootSignature = fog_shadow_root_.Get();
+    pso.CS = {clear->GetBufferPointer(), clear->GetBufferSize()};
+    if (FAILED(dev_->CreateComputePipelineState(&pso, IID_PPV_ARGS(&fog_shadow_clear_))))
+        return false;
+    pso.CS = {scatter->GetBufferPointer(), scatter->GetBufferSize()};
+    return SUCCEEDED(dev_->CreateComputePipelineState(&pso, IID_PPV_ARGS(&fog_shadow_scatter_)));
+}
+
+bool D3D12Backend::DispatchFogShadow(const char* hlsl, ID3D12Resource& scene_depth, DXGI_FORMAT depth_format,
+                                      ID3D12Resource& shadow, const float* params, size_t count) {
+    if (!fog_shadow_scatter_ && !CreateFogShadowPipelines(hlsl)) return false;
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = depth_format;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Texture2D.MipLevels = 1;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+    uav.Format = DXGI_FORMAT_R32_UINT;
+    uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    const uint32_t slot = AllocSrvSlots(2);
+    dev_->CreateShaderResourceView(&scene_depth, &srv, Cpu(srv_heap_.Get(), slot, srv_inc_));
+    dev_->CreateUnorderedAccessView(&shadow, nullptr, &uav, Cpu(srv_heap_.Get(), slot + 1, srv_inc_));
+    Alloc cb = Upload(512, 256);
+    std::memcpy(cb.cpu, params, std::min(count, size_t(128)) * sizeof(float));
+    cl_->SetComputeRootSignature(fog_shadow_root_.Get());
+    cl_->SetComputeRootConstantBufferView(0, cb.gpu);
+    cl_->SetComputeRootDescriptorTable(1, Gpu(srv_heap_.Get(), slot, srv_inc_));
+
+    auto map = shadow.GetDesc();
+    cl_->SetPipelineState(fog_shadow_clear_.Get());
+    cl_->Dispatch((uint32_t(map.Width) + 7) / 8, (map.Height + 7) / 8, 1);
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    barrier.UAV.pResource = &shadow;
+    cl_->ResourceBarrier(1, &barrier);
+
+    auto depth = scene_depth.GetDesc();
+    cl_->SetPipelineState(fog_shadow_scatter_.Get());
+    cl_->Dispatch((uint32_t(depth.Width) + 15) / 16, (depth.Height + 15) / 16, 1);
+    return true;
+}
+
+bool D3D12Backend::CreateVolumePipeline(const char* hlsl, const char* entry) {
+    uint64_t hash;
+    ID3DBlob* cs = Compile(hlsl, entry, "cs_5_0", hash);
+    if (!cs) return false;
+    D3D12_DESCRIPTOR_RANGE ranges[2]{};
+    ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[0].NumDescriptors = 1;
+    ranges[0].BaseShaderRegister = 1;
+    ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+    ranges[1].NumDescriptors = 1;
+    ranges[1].OffsetInDescriptorsFromTableStart = 1;
+    D3D12_ROOT_PARAMETER params[2]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants.ShaderRegister = 2;
+    params[0].Constants.Num32BitValues = 4;
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[1].DescriptorTable.NumDescriptorRanges = 2;
+    params[1].DescriptorTable.pDescriptorRanges = ranges;
+    D3D12_STATIC_SAMPLER_DESC sample{};
+    sample.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    sample.AddressU = sample.AddressV = sample.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sample.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    sample.MaxAnisotropy = 1;
+    sample.MaxLOD = D3D12_FLOAT32_MAX;
+    D3D12_ROOT_SIGNATURE_DESC root{};
+    root.NumParameters = 2;
+    root.pParameters = params;
+    root.NumStaticSamplers = 1;
+    root.pStaticSamplers = &sample;
+    ComPtr<ID3DBlob> sig;
+    if (FAILED(D3D12SerializeRootSignature(&root, D3D_ROOT_SIGNATURE_VERSION_1, &sig, nullptr))
+        || FAILED(dev_->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(),
+                                            IID_PPV_ARGS(&volume_root_))))
+        return false;
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
+    pipeline.pRootSignature = volume_root_.Get();
+    pipeline.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+    return SUCCEEDED(dev_->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&volume_pso_)));
 }
 
 // a copy of the target to read while drawing to it
@@ -2077,6 +2238,17 @@ TexKind TextureKind(const TextureDesc& d) {
     return kTex2D;
 }
 
+Target* D3D12Backend::FindDepthTexture(const TextureDesc& d, int stage) {
+    if (d.cube || d.depth != 1 || !Format(d.format).depth) return nullptr;
+    uint64_t alt = 0;
+    float scale = 1;
+    bool box = true;
+    if (ext_) ext_->Sample(d.data, true, stage, alt, scale, box);
+    auto it = targets_.find(SizedTargetKey(d.data, true, d.width, d.height) | alt);
+    if (it == targets_.end() || &it->second == bound_ds_) return nullptr;
+    return &it->second;
+}
+
 constexpr float kUpscaledMin = 1.01f;  // host texels per console texel past rounding: the target is upscaled
 
 ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
@@ -2102,7 +2274,13 @@ ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const
     if (ext_) ext_->Sampled(d, &t, 0, info);
     sv.Format = t.depth ? kDepthRead : t.fmt;
     // the console reads the pixels it is about to overwrite: give the draw a copy
-    if (feedback) return Feedback(t);
+    if (feedback) {
+        ID3D12Resource* copy = Feedback(t);
+        if (copy && stage == 3 && d.linear && s.rs[kRsZEnable] == 2 && !s.simple[kMBlendEnable >> 2] &&
+            !s.simple[kMZWriteEnable >> 2])
+            info.flags |= kTexSceneFeedback;
+        return copy;
+    }
     Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     if (t.depth) info.shadow = ShadowDepthKind(d.format);
     info.kind = kTex2D;
@@ -2114,17 +2292,38 @@ bool SameTexture(const Tex& tx, const TextureDesc& d) {
            tx.d.depth == d.depth && tx.d.levels == d.levels && tx.d.cube == d.cube && tx.d.pitch == d.pitch;
 }
 
+// a pack file's host format and layout (re/notes/TEXTURES.md): the file's own, not the guest's
+DXGI_FORMAT RepFormat(int rep_fmt) {
+    switch (rep_fmt) {
+        case 1: return DXGI_FORMAT_BC1_UNORM;
+        case 2: return DXGI_FORMAT_BC2_UNORM;
+        case 3: return DXGI_FORMAT_BC3_UNORM;
+        default: return DXGI_FORMAT_B8G8R8A8_UNORM;
+    }
+}
+
 // false when the texture could not be made, its entry dropped
-bool D3D12Backend::CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, uint64_t key) {
+bool D3D12Backend::CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, uint64_t key,
+                                 const fci_texmods::Loaded* rep) {
     g_perf.newtex++;
     if (tx.res) CurrentFrame().garbage.push_back(tx.res);
     tx = Tex{};
     tx.d = d;
-    tx.fmt = HostFormat(fi.host);
-    bool bc = fi.compressed;
-    uint32_t w = d.width;
-    uint32_t h = d.height;
-    tx.levels = d.levels;
+    bool bc;
+    uint32_t w, h;
+    if (rep) {
+        tx.fmt = RepFormat(rep->format);
+        bc = rep->format >= 1;
+        w = rep->width;
+        h = rep->height;
+        tx.levels = rep->levels;
+    } else {
+        tx.fmt = HostFormat(fi.host);
+        bc = fi.compressed;
+        w = d.width;
+        h = d.height;
+        tx.levels = d.levels;
+    }
     if (bc && ((w & 3) || (h & 3))) {
         w = (w + 3) & ~3u;
         h = (h + 3) & ~3u;
@@ -2132,10 +2331,13 @@ bool D3D12Backend::CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo
     }
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
     D3D12_RESOURCE_DESC td{};
-    td.Dimension = d.depth > 1 ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    // a pack file is 2D; a guest volume stays 3D (re/notes/TEXTURES.md)
+    td.Dimension = rep ? D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                       : (d.depth > 1 ? D3D12_RESOURCE_DIMENSION_TEXTURE3D
+                                      : D3D12_RESOURCE_DIMENSION_TEXTURE2D);
     td.Width = w;
     td.Height = h;
-    td.DepthOrArraySize = UINT16(d.cube ? 6 : d.depth);
+    td.DepthOrArraySize = UINT16(rep ? 1 : (d.cube ? 6 : d.depth));
     td.MipLevels = UINT16(tx.levels);
     td.Format = tx.fmt;
     td.SampleDesc.Count = 1;
@@ -2182,14 +2384,25 @@ void D3D12Backend::UploadTextureLevel(Tex& tx, uint32_t f, uint32_t l, const std
     cl_->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
 }
 
+// a pack file level's row: BC blocks 8 or 16 bytes a row of 4, BGRA8 four bytes a texel
+uint32_t RepPitch(const fci_texmods::Loaded& r, uint32_t l) {
+    uint32_t w = std::max(r.width >> l, 1u);
+    return r.format == 0 ? w * 4 : (w + 3) / 4 * uint32_t(r.format == 1 ? 8 : 16);
+}
+
 void D3D12Backend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* p,
-                                 const uint32_t* colours, bool same) {
+                                 const uint32_t* colours, bool same, const fci_texmods::Loaded* rep) {
     D3D12_RESOURCE_STATES st = same ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COPY_DEST;
     Transition(tx.res.Get(), st, D3D12_RESOURCE_STATE_COPY_DEST);
-    uint32_t faces = d.cube ? 6 : 1;
+    uint32_t faces = rep ? 1 : (d.cube ? 6 : 1);
     std::vector<uint8_t> px;
     for (uint32_t f = 0; f < faces; f++) {
         for (uint32_t l = 0; l < tx.levels; l++) {
+            if (rep) {
+                px = rep->data[l];  // the file's level, already the host's layout
+                UploadTextureLevel(tx, f, l, px, RepPitch(*rep, l));
+                continue;
+            }
             uint32_t pitch;
             DecodeLevel(d, l, f, p, colours, px, pitch);
             if (ext_) ext_->Decoded(d, fi, f, l, px, pitch, tx.flags);
@@ -2201,7 +2414,10 @@ void D3D12Backend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo
 
 void FillTextureView(const Tex& tx, const TextureDesc& d, D3D12_SHADER_RESOURCE_VIEW_DESC& sv) {
     sv.Format = tx.fmt;
-    if (d.cube) {
+    if (tx.rep && !d.cube && d.depth <= 1) {
+        sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;  // a pack file is 2D, the guest's view as usual
+        sv.Texture2D.MipLevels = tx.levels;
+    } else if (d.cube) {
         sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
         sv.TextureCube.MipLevels = tx.levels;
     } else if (d.depth > 1) {
@@ -2244,21 +2460,49 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
     Tex& tx = textures_[key];
     uint32_t total = TotalSize(d);
     bool same = SameTexture(tx, d);
-    if (!same && !CreateTexture(tx, d, fi, key)) return nullptr;
+    const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(d.data));
     // cheap change check once per frame: lock epochs plus a sample of the bytes
     if (tx.frame != presents_ + 1 || !same || tx.palette != palette.hash) {
         tx.frame = presents_ + 1;
         tx.palette = palette.hash;
-        const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(d.data));
         auto perf_t = PerfClock::now();
         uint64_t sig = MemSig(d.data, total) ^ DirtyEpoch(d.data) ^ palette.hash;
         g_perf.sig += PerfMs(perf_t);
         if (sig != tx.sig || !same) {
+            // a pack file named for the texture's top level takes its place (re/notes/TEXTURES.md):
+            // the name is computed here, on an upload, not on every bind; 2D guests only
+            uint64_t rep_name = 0;
+            const fci_texmods::Loaded* rep =
+                ext_ && !d.cube && d.depth == 1
+                    ? ext_->Replaced(d, p, LevelSize(d, 0), palette.va ? palette.colours : nullptr, rep_name)
+                    : nullptr;
+            uint64_t desired = rep ? rep_name : 0;
+            bool made = !same || tx.rep != desired;  // a new layout, or a pack file appearing or going away
+            if (made && !CreateTexture(tx, d, fi, key, rep)) return nullptr;
+            tx.rep = desired;
             PerfScope perf_up{g_perf.texup};
             g_perf.texups++;
             g_perf.texup_bytes += total;
             tx.sig = sig;
-            UploadTexture(tx, d, fi, p, palette.va ? palette.colours : nullptr, same);
+            tx.frame = presents_ + 1;  // CreateTexture cleared it
+            tx.palette = palette.hash;
+            // a new resource starts in COPY_DEST, not in the shader state an old one is left in
+            UploadTexture(tx, d, fi, p, rep ? nullptr : (palette.va ? palette.colours : nullptr), !made, rep);
+            fci_texmods::Upload up;
+            up.data = d.data;
+            up.width = d.width;
+            up.height = d.height;
+            up.depth = d.depth;
+            up.levels = d.levels;
+            up.format = d.format;
+            up.cube = d.cube;
+            up.linear = d.linear;
+            up.pitch = d.pitch;
+            up.top = p;
+            up.top_size = LevelSize(d, 0);
+            up.palette = palette.va ? palette.colours : nullptr;
+            up.name = tx.rep;  // the name Replaced computed, so the dump does not hash again
+            fci_texmods::Uploaded(up);
         }
     }
     FillTextureView(tx, d, stages.sv[stage]);
@@ -2853,6 +3097,12 @@ void D3D12Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
     }
     FillHudBox(s, sh, stages, size, a, c);  // the pretransformed 2D's 16:9 -> A remap
     std::memcpy(dc.cpu, &c, sizeof(c));
+    if (int slot = ext_ ? ext_->ClockSlot() : -1; slot >= 0 && slot < 16) {  // FCI: frame replay
+        last_clock_ptr_ = reinterpret_cast<DrawConstants*>(dc.cpu)->ext + slot;
+        last_clock_ = c.ext[slot];
+    } else {
+        last_clock_ptr_ = nullptr;
+    }
     cl_->SetGraphicsRootConstantBufferView(0, vc.gpu);
     cl_->SetGraphicsRootConstantBufferView(1, dc.gpu);
 }
@@ -2867,8 +3117,9 @@ void D3D12Backend::CaptureTextures(const State& s, const DrawTextures& stages) {
         // colour keys are address-only, so a window at its parent's address also finds the parent
         bool win = !tg && window_copies_.count(uint64_t(d.data) | uint64_t(d.width) << kKeyWidthShift |
                                                uint64_t(d.height) << kKeyHeightShift);
-        fprintf(cap_, " | t%d %08X fmt %X %ux%u%s%s", i, d.data, d.format, d.width, d.height,
-                tg ? " target" : win ? " window" : "", res ? "" : " unbound");
+        fprintf(cap_, " | t%d %08X fmt %X %ux%u%s%s%s", i, d.data, d.format, d.width, d.height,
+                tg ? " target" : win ? " window" : "", res ? "" : " unbound",
+                (stages.info[i].flags & kTexSceneFeedback) ? " feedback" : "");
         if (res && !tg && !win && stages.info[i].kind == kTex2D && cap_seen_.insert(d.data).second) {
             cap_tex_.push_back({res, stages.sv[i].Format, d.data, d.width, d.height});
         }
@@ -2909,12 +3160,29 @@ void D3D12Backend::CaptureDraw(const State& s, uint32_t prim, uint32_t count, co
             cap_i_++, s.rt.data, bound_ds_ ? s.zs.data : 0, prim, count, s.vs_handle, s.ps ? s.ps->handle : 0, k.blend,
             k.src, k.dst, k.zen, k.zfunc, k.zwrite, k.zbias, k.zslope, k.cull, k.wmask, c.pc[0][0], c.pc[0][1],
             c.pc[0][2], c.pc[0][3]);
+    // FCI: the declaration (register:stream+offset type) and each stream's data and stride, to read model layouts
+    if ((s.vs_handle & 1) && s.vs) {
+        fprintf(cap_, " decl");
+        for (int r = 0; r < 16; r++) {
+            const auto& in = s.vs->inputs[size_t(r)];
+            if (in.stream >= 0) fprintf(cap_, " v%d:%d+%u/%02X", r, in.stream, in.offset, in.type);
+        }
+        for (int i = 0; i < 16; i++) {
+            const auto& st = s.streams[size_t(i)];
+            if (st.vb)  // D3DResource.Data at +4
+                fprintf(cap_, " s%d %08X/%u", i, mem::VirtualFromPhysical(kernel::R32(st.vb + 4)),
+                        st.stride ? st.stride : s.vs->stream_stride[size_t(i)]);
+        }
+    }
     // FCI: the raw states the pipeline key reduces (ZEnable 2 is W-buffering), and the combiner constants
     fprintf(cap_, " rawz %u spec %u sign %X %X %X %X", s.rs[kRsZEnable], s.rs[kRsSpecularEnable],
             s.tss[0][kTssColorSign], s.tss[1][kTssColorSign], s.tss[2][kTssColorSign], s.tss[3][kTssColorSign]);
     // FCI: fog as the draw uses it (Q69): enable, table mode, start, end, density, colour
     fprintf(cap_, " fog %u %u %.3f %.3f %.6f %08X", s.rs[kRsFogEnable], s.rs[kRsFogTableMode], c.fog[0], c.fog[1],
             c.fog[2], s.rs[kRsFogColor]);
+    if (s.rs[kRsZEnable] == 2)
+        fprintf(cap_, " fogdraw %.0f %.0f %.4f wdepth %.8g invwpm %.8g alphatest %.0f %.0f",
+                c.ext[1], c.ext[2], c.ext[3], c.wbuf[0], c.vol[3], c.misc[0], c.misc[1]);
     if (s.rs[kRsFogEnable]) {   // and the camera the fog would need: the view transform, zscale
         const float* vm = s.transforms[kTsView].data();
         fprintf(cap_, " view");
@@ -3021,7 +3289,7 @@ bool UnitTexcoords(const Assembled& a) {
 
 // a stage without a texture gets a null view of its kind; the samplers read the views after
 void D3D12Backend::SetTextureViewsAndSamplers(const State& s, const Assembled& a, DrawTextures& stages) {
-    uint32_t slot = AllocSrvSlots(5);
+    uint32_t slot = AllocSrvSlots(10);
     for (int i = 0; i < 4; i++) {
         D3D12_SHADER_RESOURCE_VIEW_DESC& sv = stages.sv[i];
         if (!stages.res[i]) {
@@ -3037,6 +3305,38 @@ void D3D12Backend::SetTextureViewsAndSamplers(const State& s, const Assembled& a
     sv5.Texture3D.MipLevels = 1;
     sv5.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     dev_->CreateShaderResourceView(vol, &sv5, Cpu(srv_heap_.Get(), slot + 4, srv_inc_));
+    ID3D12Resource *colour = nullptr, *depth = nullptr;
+    DXGI_FORMAT cfmt = kBgra;
+    if (!ext_ || !ext_->Behind(colour, cfmt, depth)) colour = depth = nullptr;
+    D3D12_SHADER_RESOURCE_VIEW_DESC sb{};
+    sb.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sb.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sb.Texture2D.MipLevels = 1;
+    sb.Format = colour ? cfmt : kBgra;
+    dev_->CreateShaderResourceView(colour, &sb, Cpu(srv_heap_.Get(), slot + 5, srv_inc_));
+    sb.Format = kDepthRead;
+    dev_->CreateShaderResourceView(depth, &sb, Cpu(srv_heap_.Get(), slot + 6, srv_inc_));
+    ID3D12Resource* extra[3] = {};
+    if (ext_) ext_->Extra(extra[0], extra[1], extra[2]);
+    for (int i = 0; i < 2; i++) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC se{};
+        se.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        se.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        se.Format = extra[i] ? extra[i]->GetDesc().Format : kBgra;
+        se.Texture2D.MipLevels = extra[i] ? UINT(-1) : 1;
+        dev_->CreateShaderResourceView(extra[i], &se, Cpu(srv_heap_.Get(), slot + 7 + i, srv_inc_));
+    }
+    // t9: the generated ocean (a Texture2DArray, R16G16B16A16_FLOAT); a null resource gets a null view of the
+    // same kind (the declared type must match)
+    {
+        D3D12_SHADER_RESOURCE_VIEW_DESC se{};
+        se.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        se.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        se.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        se.Texture2DArray.MipLevels = extra[2] ? UINT(-1) : 1;
+        se.Texture2DArray.ArraySize = extra[2] ? extra[2]->GetDesc().DepthOrArraySize : 1;
+        dev_->CreateShaderResourceView(extra[2], &se, Cpu(srv_heap_.Get(), slot + 9, srv_inc_));
+    }
     cl_->SetGraphicsRootDescriptorTable(2, Gpu(srv_heap_.Get(), slot, srv_inc_));
     uint32_t samplers = EnsureStageSamplers(s, stages, UnitTexcoords(a));
     cl_->SetGraphicsRootDescriptorTable(3, Gpu(smp_heap_.Get(), samplers, smp_inc_));
@@ -3205,6 +3505,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
 
     // geometry
     DrawGeometry(a);
+    if (bound_ds_ && k.zwrite) ++bound_ds_->depth_revision;
     if (replay_period_ > 0) RecordDraw(s, prim, count, a, sh.vh, sh.ph);  // FCI: frame replay
     if (cap_ && probe_x_ >= 0 && bound_rt_) Probe(*bound_rt_, cap_i_ - 1);  // FCI: XBE_PROBE
 }
@@ -3275,6 +3576,7 @@ void D3D12Backend::ClearTarget(Target& t, const State& s, const ClearArgs& c, st
                                                  ((c.flags & kClearStencil) ? D3D12_CLEAR_FLAG_STENCIL : 0));
         cl_->ClearDepthStencilView(Cpu(dsv_heap_.Get(), t.view, dsv_inc_), cf, std::clamp(c.z, 0.0f, 1.0f),
                                    UINT8(c.stencil), UINT(rs.size()), rs.data());
+        if (c.flags & kClearZ) ++t.depth_revision;
     } else {
         // pixels the CPU wrote before this clear go in first, a later upload would paint over the clear
         if (LatchCpuWrite(t)) UploadTarget(t, s.rt, win);
@@ -3760,7 +4062,11 @@ std::bitset<192> PositionRegisters(const std::vector<uint32_t>& prog, bool relat
 void D3D12Backend::ApplyBlend(double alpha) {
     if (!blend_) return;
     float a = float(alpha);
+    // the clock as positions: from the frame before's to the kept frame's; a jump (level load, wrap) is not blended
+    float dt = kept_clock_to_ - kept_clock_from_;
+    float clock = dt > 0 && dt < 0.5f ? kept_clock_from_ + dt * a : kept_clock_to_;
     for (const DrawRec& d : kept_draws_) {
+        if (d.clock) *d.clock = clock;
         if (d.from.empty() || !d.vc) continue;
         float* dst = reinterpret_cast<float*>(d.vc);
         for (size_t r = 0; r < 192; r++) {
@@ -3806,6 +4112,7 @@ void D3D12Backend::RecordDraw(const State& s, uint32_t prim, uint32_t count, con
     }
     r.key = Hash(exact, sizeof(exact), r.loose);
     r.vc = last_vc_;
+    r.clock = last_clock_ptr_;
     if (r.vc) r.orig.assign(reinterpret_cast<const float*>(r.vc), reinterpret_cast<const float*>(r.vc) + 192 * 4);
     bool blend = !ext_ || ext_->Interpolated(bound_rt_, bound_ds_);
     if (blend && (s.vs_handle & 1) && s.vs && !s.vs->program.empty()) {
@@ -3965,6 +4272,8 @@ void D3D12Backend::MatchDraws() {
     match_.draws += draws_.size();
     prev_draws_ = std::move(draws_);
     draws_.clear();
+    clock_before_ = clock_now_;
+    clock_now_ = last_clock_;
     if (match_.frames % 150 == 0) {
         double n = double(match_.draws ? match_.draws : 1);
         LOGI("d3d12: draw matching over %llu frames: %.0f draws a frame; exact %.1f%%, loose %.1f%%, none %.1f%%; "
@@ -4091,6 +4400,8 @@ void D3D12Backend::KeepFrame(Target* t) {
         return;
     }
     kept_draws_ = prev_draws_;  // MatchDraws ran just before: this frame's draws
+    kept_clock_from_ = clock_before_;
+    kept_clock_to_ = clock_now_;
     ApplyBlend(0);              // shown first where the frame before had it; replays move it on
     in_keep_ = true;
     cl_->Close();
@@ -4420,6 +4731,7 @@ void D3D12Backend::Present(const Surface& front) {
     presents_++;
     presents_seen_.store(presents_);
     frame_++;
+    fci_texmods::Tick();  // the dump: the addresses unchanged for 10 s come due
     ReleaseOldTextures();
     ResetFrame();
     DeliverQueries(false);  // FCI: visibility tests the GPU has finished, a frame or two late as on the console
@@ -4664,14 +4976,17 @@ ComPtr<ID3D12Resource> D3D12Backend::Shrink(ID3D12Resource* src, D3D12_RESOURCE_
     return down;
 }
 
-// a BGRA copy source to the CPU, rows packed; waits for the GPU
-bool D3D12Backend::ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::vector<uint8_t>& out) {
+// A copy source to the CPU with packed rows. Waits for the GPU.
+bool D3D12Backend::ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::vector<uint8_t>& out,
+                           uint32_t pixel_bytes) {
     D3D12_RESOURCE_DESC rd = res->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
     UINT rows;
     UINT64 row_size;
     UINT64 bytes;
     dev_->GetCopyableFootprints(&rd, 0, 1, 0, &fp, &rows, &row_size, &bytes);
+    const size_t pitch = size_t(w) * pixel_bytes;
+    if (pitch > row_size || h > rows) return false;
     ComPtr<ID3D12Resource> rb;
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
     D3D12_RESOURCE_DESC bd = BufferDesc(bytes);
@@ -4685,10 +5000,12 @@ bool D3D12Backend::ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::ve
     cl_->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
     Flush();
     uint8_t* p = nullptr;
-    rb->Map(0, nullptr, reinterpret_cast<void**>(&p));
-    out.resize(size_t(w) * h * 4);
-    for (uint32_t y = 0; y < h; y++) std::memcpy(&out[size_t(y) * w * 4], p + size_t(y) * fp.Footprint.RowPitch, w * 4);
-    rb->Unmap(0, nullptr);
+    if (FAILED(rb->Map(0, nullptr, reinterpret_cast<void**>(&p)))) return false;
+    out.resize(pitch * h);
+    for (uint32_t y = 0; y < h; y++)
+        std::memcpy(out.data() + size_t(y) * pitch, p + fp.Offset + size_t(y) * fp.Footprint.RowPitch, pitch);
+    D3D12_RANGE written{0, 0};
+    rb->Unmap(0, &written);
     return true;
 }
 
@@ -4750,11 +5067,42 @@ void D3D12Backend::CapStep(const Surface& rt) {
     cap_rt_ = d;
 }
 
-void D3D12Backend::Capture(Target& t, const char* tag, float mul) {
+void D3D12Backend::Capture(Target& t, const char* tag, float mul, bool host_size) {
     if (!cap_) return;
-    char name[32];
+    char name[64];
     snprintf(name, sizeof(name), "%04u_%s_%08X", cap_i_, tag, t.data);
-    CapSave({.res = t.res.Get(), .state = &t.state, .fmt = t.fmt, .w = t.gw, .h = t.gh, .mul = mul}, name);
+    CapSave({.res = t.res.Get(), .state = &t.state, .fmt = t.fmt, .w = host_size ? t.w : t.gw,
+             .h = host_size ? t.h : t.gh, .mul = mul}, name);
+}
+
+void D3D12Backend::CaptureRgba16f(ID3D12Resource& res, D3D12_RESOURCE_STATES& state, const char* tag) {
+    if (!cap_) return;
+    const auto desc = res.GetDesc();
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT
+        || desc.SampleDesc.Count != 1) {
+        fprintf(cap_, "capture %s: expected single-sample RGBA16F\n", tag);
+        return;
+    }
+    Transition(&res, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    const uint32_t size[] = {uint32_t(desc.Width), desc.Height};
+    std::vector<uint8_t> pixels;
+    if (!ReadBack(&res, size[0], size[1], pixels, 8)) {
+        fprintf(cap_, "capture %s: readback failed\n", tag);
+        return;
+    }
+    char name[64];
+    snprintf(name, sizeof(name), "%04u_%s.rgba16f", cap_i_, tag);
+    FILE* file = _wfopen((cap_dir_ / name).c_str(), L"wb");
+    if (!file) {
+        fprintf(cap_, "capture %s: open failed\n", name);
+        return;
+    }
+    bool written = fwrite(size, sizeof(uint32_t), 2, file) == 2
+                   && fwrite(pixels.data(), 1, pixels.size(), file) == pixels.size();
+    if (fclose(file) != 0 || !written)
+        fprintf(cap_, "capture %s: write failed\n", name);
+    else
+        fprintf(cap_, "capture %s: %ux%u RGBA16F\n", name, size[0], size[1]);
 }
 
 void D3D12Backend::SetGamma(const uint8_t* ramp) {

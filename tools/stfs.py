@@ -96,7 +96,8 @@ def read_header(data: bytes) -> dict:
     magic = data[:4]
     if magic not in MAGICS:
         raise StfsError(f"bad STFS magic {magic!r}")
-    display = data[0x411 : 0x411 + 0x900].decode("utf-16-be", "replace")
+    display = data[0x411 : 0x411 + 0x900].decode("utf-16-be", "replace").split("\x00")[0]
+    publisher = data[0x1611:0x1691].decode("utf-16-be", "replace").split("\x00")[0]
     return {
         "magic": MAGICS[magic],
         "header_size": _u32be(data, HEADER_FIELDS),
@@ -106,7 +107,8 @@ def read_header(data: bytes) -> dict:
         "platform": data[0x364],
         "console_id": data[0x36C:0x371],
         "profile_id": data[0x371:0x379],
-        "display_name": display.rstrip("\x00"),
+        "display_name": display,
+        "publisher": publisher,
     }
 
 

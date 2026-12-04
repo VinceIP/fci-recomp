@@ -153,24 +153,52 @@ higher, the eyes). The view's camera copies (view+0x1468) are rebuilt each frame
 ## Recorded input
 
 A test drives the game from a recording of someone playing it (src/fci_record.c, runtime patch 0021,
-tools/record2script.py):
+tools/record2script.py). Since 2026-11-23 (the user's design) a replay is purely timed: every input carries
+host milliseconds from the process's start, and the replay presses it at the same time from launch, menus
+and loading screens included. The game's state (the player, its clock) plays no part in the timing, so a
+recording made by walking the menus gets a replay into the same test without scripted menu steps.
 
-- `RECOMP_FCI_RECORD=<file>` logs each controller report the title reads when it changes, the direct
-  mouse aim of each game frame, the moment the player's actor first appears (the sync) and, ten times a
-  second, the state: frames, polls, videos, the game clock, the player, its entity's id, the id of what
-  the view controls and the position.
-- tools/record2script.py turns the recording into game_driver arguments (`@<stem>.steps`): the presses
-  before the sync as live pad steps (gaps capped at 1.5 s), then `wait:ingame` and `wait:replay`; and a
-  replay file of the rest, in game seconds from the sync.
-- `RECOMP_FCI_PLAYBACK=<file>` replaces the input with the replay's from the sync on, by the game's clock,
-  so the same input reaches the game at the same game time at any frame rate. Reports recorded while the
-  clock stood still (a loading screen's "press A"; its clock value depends on the frame rate) wait for the
-  clock to stand still for 250 ms and then for their recorded host time after the report before. With
-  both options, the recording logs what the replay did. (`RECOMP_FCI_REPLAY` is fci_probe.c's.)
-- The status file gains `game_s` and `replay_left` (game seconds of the replay still to come).
+- `RECOMP_FCI_RECORD=<file>` (header `fci-record 3`) logs each controller report the title reads when it
+  changes, the direct mouse aim of each game frame, each key and mouse button change (`key <ms> <code>
+  <down>`, from fci_input_key: hotkeys such as quick save and the fog key replay too), the on-screen
+  keyboard's keys and characters (`vkb`, `char`, fci_vkb.c), a user exit (`quit`), and ten times a second
+  the state (frames, polls, videos, game clock, player, ids, position) for reading a run.
+- tools/record2script.py writes the replay (`fci-replay 3`: each instance's inputs, the window, a quit, the
+  end) and game_driver arguments (`@<stem>.steps`): the save, `RECOMP_FCI_PLAYBACK`, and `wait:replay:<s>`
+  or `wait:quit:<s>`.
+- `RECOMP_FCI_PLAYBACK=<file>` replaces each pad's report with the last recorded at or before now (nothing
+  pressed before the first and after the end) and the direct aim with the recording's over the same span;
+  a replay thread presses the keys, types, logs the window and closes the game at their times. A replay
+  in the earlier game-clock format is refused with a log line. With both options the recording logs what
+  the replay did; the replay's own record key marks nothing. The status file's `replay_left` is seconds.
 
-Checked 2026-10-22 on Instincts' tunnel save: a 10 s recording (walk, turn with the stick, jump, a mouse
-flick) replayed at 30 and 120 fps ends within 0.2 m and 0.7 degrees of the recorded run.
+A player's own recordings (`input-recording = 1`, `RECOMP_FCI_INPUT_RECORDING`): every session records
+from start-up into `<save>\..\recordings\session.rec`, beside a copy of the save as it was at start-up
+(`session-save`, without the cache). The record key (`record-key`, `RECOMP_FCI_RECORD_KEY`, default F6;
+the driver's `key:75`) or L3+R3 together on a pad writes `mark start` and `mark stop` lines and shows a
+notice; a stop keeps the session so far and the save copy in `recordings\<date-time>\` (`input.rec`,
+`save\`). The marks are the replay's `window`; the replay logs `window stop ...: <frames> frames in <s> s,
+<fps> fps`. record2script.py takes such a folder (`--fixtures <dir>` makes its save a driver fixture).
+
+A user exit (QUIT GAME, the window's close button, Alt+F4, closing the console: all pass `fci_exit_begin`)
+writes `quit`; a recording in progress stops there and is kept before the process ends (the save copy is
+made on the exiting thread, and an earlier stop's copy is waited for). The replay closes the game at that
+time through QUIT GAME's path (`fci_window_close`), and the driver's `wait:quit` waits for exit code 0. The
+driver's `close` step posts WM_CLOSE to the game's window, as Alt+F4 does.
+
+The game relaunches itself (a story level start, the map editor): each process is an instance, counted by
+`RECOMP_FCI_REC_INSTANCE` (inherited, plus one), and times count from each process's start. A recording
+appends an `instance <n>` line; the replay has an `instance <n>` part each, a process plays only its own,
+and `replay_left` stays high until the last instance.
+
+What can drift: anything that takes a different time in the replay than in the recording (loading, shader
+compiles, a slower frame rate in a menu that waits on frames) shifts the game against the timed input.
+Replays run on the recording's settings except the ones under test; a replay at very different speeds may
+need the same settings to stay in step.
+
+Earlier versions (2026-10-22 to 2026-11-23) synced the replay at the player's first appearance and replayed
+on the game clock, with the menus as driver steps; checked then on the tunnel save: 30 and 120 fps replays
+ended within 0.2 m (2026-10-22) and 1.1 m / 0.04 m (2026-11-23) of the recorded run.
 
 What the view controls: `view+0x30` holds an entity id, not a pointer (1000000, 0x000F4240, for the
 player in both games); the player's entity holds its own id at +0xA4 (found in memory dumps: Instincts on

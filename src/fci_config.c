@@ -27,6 +27,7 @@ static const struct {
     const char *key, *option;
 } keys[] = {
         {"log-input", "RECOMP_INPUT_LOG"},
+        {"game-log", "RECOMP_FCI_GAME_LOG"},
         {"display-borderless", "RECOMP_FCI_FULLSCREEN"},
         {"display-dimensions", "RECOMP_FCI_WINDOW"},
         {"display-aspect", "RECOMP_FCI_ASPECT"},
@@ -34,6 +35,7 @@ static const struct {
         {"display-show-fps", "RECOMP_FCI_SHOW_FPS"},
         {"display-fov", "RECOMP_FCI_FOV"},
         {"skip-intro-movies", "RECOMP_FCI_SKIP_INTROS"},
+        {"instincts-maps", "RECOMP_FCI_INSTINCTS_MAPS"},
         {"gfx-res-scale", "RECOMP_FCI_XBR_SCALE"},
         {"gfx-anisotropic-filtering", "RECOMP_FCI_XBR_ANISO"},
         {"gfx-ssao", "RECOMP_FCI_XBR_AO"},
@@ -42,16 +44,29 @@ static const struct {
         {"gfx-aa", "RECOMP_FCI_XBR_AA"},
         {"gfx-shadow-scale", "RECOMP_FCI_XBR_SHADOW_SCALE"},
         {"gfx-shadow-filter", "RECOMP_FCI_XBR_SHADOW_FILTER"},
+        {"texture-dump", "RECOMP_FCI_XBR_TEXTURE_DUMP"},
+        {"texture-packs", "RECOMP_FCI_XBR_TEXTURE_PACKS"},
         {"gfx-fog", "RECOMP_FCI_XBR_FOG"},
+        {"gfx-water", "RECOMP_FCI_XBR_WATER"},
+        {"gfx-water-reflection", "RECOMP_FCI_XBR_WATER_REFLECT"},
+        {"predator-disc", "RECOMP_FCI_PREDATOR_DISC"},
         {"gfx-bloom", "RECOMP_CVAR_r_glow"},
+        {"gfx-player-shadow", "RECOMP_FCI_PLAYER_SHADOW"},
+        {"gfx-damage-blur", "RECOMP_FCI_BLUR_TEXTURE"},
+        {"debug-shadow-volume", "RECOMP_FCI_XBR_SHADOW_VOLUME"},
         {"gfx-object-draw-distance", "RECOMP_CVAR_e_obj_view_dist_ratio"},
         {"gfx-object-lod-distance", "RECOMP_CVAR_e_obj_lod_ratio"},
         {"gfx-foliage-lod", "RECOMP_CVAR_e_obj_sprite_switch_dist_ratio"},
+        {"audio-reverb", "RECOMP_FCI_REVERB"},
+        {"gfx-grass-distance", "RECOMP_FCI_GRASS_DISTANCE"},
+        {"gfx-terrain-distance", "RECOMP_FCI_TERRAIN_DISTANCE"},
         {"controls-mouse-keyboard", "RECOMP_KEYBOARD"},
         {"controls-vibration", "RECOMP_VIBRATION"},
         {"quicksave-key", "RECOMP_QUICKSAVE_KEY"},
         {"quickload-key", "RECOMP_QUICKLOAD_KEY"},
         {"fog-toggle-key", "RECOMP_FOG_TOGGLE_KEY"},
+        {"input-recording", "RECOMP_FCI_INPUT_RECORDING"},
+        {"record-key", "RECOMP_FCI_RECORD_KEY"},
         {"controls-walk-speed", "RECOMP_WALK_SCALE"},
         {"controls-wheel-hold-ms", "RECOMP_WHEEL_HOLD_MS"},
         {"controls-mouse-sensitivity", "RECOMP_MOUSE_SENSITIVITY"},
@@ -64,6 +79,7 @@ static const struct {
         {"controls-mouse-stick-curve", "RECOMP_MOUSE_CURVE"},
         {"controls-mouse-stick-deadzone", "RECOMP_MOUSE_DEADZONE"},
         {"controls-mouse-stick-window-ms", "RECOMP_MOUSE_WINDOW_MS"},
+        {"predator-drop-folder", "RECOMP_FCI_PREDATOR_DROP"},
 };
 
 /* controls-bind-<name> -> RECOMP_BIND_<CONTROL> (fci_input.c) */
@@ -296,12 +312,14 @@ void fci_config_load(int *argc, char ***argv)
 {
     static char exe_dir[MAX_PATH], xbe[MAX_PATH], game[MAX_PATH], save[MAX_PATH], log_dir[MAX_PATH];
     static char fixed_log[MAX_PATH], shader_cache[MAX_PATH], shader_cache_arg[MAX_PATH + 32];
+    static char mods_dir[MAX_PATH], mods_dir_arg[MAX_PATH + 32];
     static char lines[96][512], rate_arg[64], hub_arg[300], lan_arg[40], list_arg[300], peers_arg[300],
             menu_arg[40];
     static char *args[128];
     int n = 0, opts = 0, i, have_ini = 0, verbosity = 1, limit = 3, cap = 1;
-    int network_menu = -1, list_set = 0;
+    int network_menu = -1, list_set = 0, blur_set = 0;
     double rate = 30;
+    char blur_alias[32] = ""; /* the pre-rename debug-mystery-blur, used only if gfx-damage-blur is absent */
     char ini[MAX_PATH], *slash;
     FILE *f;
 
@@ -315,7 +333,7 @@ void fci_config_load(int *argc, char ***argv)
     expand("%APPDATA%\\" FCI_APPDATA "\\profile", save, sizeof save);
     expand("%APPDATA%\\" FCI_APPDATA "\\logs", log_dir, sizeof log_dir);
     expand("%APPDATA%\\" FCI_APPDATA "\\shader-cache", shader_cache, sizeof shader_cache);
-    xbe[0] = fixed_log[0] = 0;
+    xbe[0] = fixed_log[0] = mods_dir[0] = 0;
     if (!_stricmp(FCI_IMAGE_FILENAME, "default.xbe")) /* the game, not the map editor */
         snprintf(list_arg, sizeof list_arg, "RECOMP_FCI_NET_LIST=%s", FCI_NET_LIST_DEFAULT);
     snprintf(ini, sizeof ini, "%s\\fci.ini", exe_dir);
@@ -345,6 +363,8 @@ void fci_config_load(int *argc, char ***argv)
                 expand(v, log_dir, sizeof log_dir);
             else if (!_stricmp(key, "shader-cache"))
                 expand(v, shader_cache, sizeof shader_cache);
+            else if (!_stricmp(key, "mods-dir"))
+                expand(v, mods_dir, sizeof mods_dir);
             else if (!_stricmp(key, "log-verbosity"))
                 verbosity = atoi(v);
             else if (!_stricmp(key, "log-limit"))
@@ -376,11 +396,21 @@ void fci_config_load(int *argc, char ***argv)
                     snprintf(peers_arg, sizeof peers_arg, "RECOMP_FCI_NET_PEERS=%s", v);
             } else if (!_stricmp(key, "network-menu")) {
                 network_menu = v[0] && strcmp(v, "0");
+            } else if (!_stricmp(key, "gfx-damage-blur")) {
+                blur_set = 1;
+                if (opts < 96 && translate(key, v, lines[opts], sizeof lines[0]))
+                    opts++;
+            } else if (!_stricmp(key, "debug-mystery-blur")) {
+                /* the pre-rename key: remembered, applied below only if gfx-damage-blur is absent */
+                snprintf(blur_alias, sizeof blur_alias, "%s", v);
             } else if (opts < 96 && translate(key, v, lines[opts], sizeof lines[0]))
                 opts++;
         }
         fclose(f);
     }
+    if (blur_alias[0] && !blur_set && opts < 96
+        && translate("gfx-damage-blur", blur_alias, lines[opts], sizeof lines[0]))
+        opts++;
     if (verbosity < 0)
         verbosity = 0;
     if (verbosity > 2)
@@ -402,13 +432,25 @@ void fci_config_load(int *argc, char ***argv)
     args[n++] = "RECOMP_FCI_XBR_AO=1";
     args[n++] = "RECOMP_FCI_XBR_AA=1";
     args[n++] = "RECOMP_FCI_XBR_SHADOW_FILTER=1";
+    args[n++] = "RECOMP_FCI_PLAYER_SHADOW=1"; /* gfx-player-shadow */
     args[n++] = "RECOMP_CVAR_e_obj_view_dist_ratio=64";
     args[n++] = "RECOMP_CVAR_e_obj_lod_ratio=16";
     args[n++] = "RECOMP_CVAR_e_obj_sprite_switch_dist_ratio=16";
+    args[n++] = "RECOMP_FCI_GRASS_DISTANCE=64";
+    args[n++] = "RECOMP_FCI_TERRAIN_DISTANCE=full";
+    /* Verbose also logs the game's own log and the controller (backlog 113) */
+    if (verbosity >= 2 || fixed_log[0]) {
+        args[n++] = "RECOMP_FCI_GAME_LOG=1";
+        args[n++] = "RECOMP_INPUT_LOG=1";
+    }
     if (shader_cache[0]) {
         snprintf(shader_cache_arg, sizeof shader_cache_arg, "RECOMP_FCI_XBR_SHADER_CACHE=%s", shader_cache);
         args[n++] = shader_cache_arg;
     }
+    if (!mods_dir[0])
+        snprintf(mods_dir, sizeof mods_dir, "%s\\mods", exe_dir);
+    snprintf(mods_dir_arg, sizeof mods_dir_arg, "RECOMP_FCI_XBR_MODS_DIR=%s", mods_dir);
+    args[n++] = mods_dir_arg;
     /* experimental frame rates: capped, the game keeps its 30 updates and the
        frames in between are blended from its last two; uncapped, the game itself runs at the rate */
     /* the network keys: one link at a time (the card refuses two and says so). network-menu is not a

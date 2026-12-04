@@ -155,9 +155,45 @@ async fn pick_disc(app: AppHandle, folder: bool, discs: State<'_, Discs>) -> Res
     check_disc(path.to_string_lossy().into(), discs).await.map(Some)
 }
 
+/// a folder for a setting's Browse button
+#[tauri::command]
+async fn pick_folder(app: AppHandle, title: String) -> Result<Option<String>, String> {
+    let picked = app.dialog().file().set_title(title).blocking_pick_folder();
+    Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into()))
+}
+
+/// predator-disc from a Predator disc image or folder: an image's two files go to predator-disc beside the
+/// games (backlog 111). Returns the folder for the setting.
+#[tauri::command]
+async fn predator_disc(app: AppHandle, folder: bool) -> Result<Option<String>, String> {
+    let picked = if folder {
+        app.dialog().file().set_title("The folder with the Predator disc's files").blocking_pick_folder()
+    } else {
+        app.dialog()
+            .file()
+            .set_title("Your Far Cry Instincts Predator disc image (Xbox 360)")
+            .add_filter("Xbox 360 disc image", &["iso", "img", "bin"])
+            .add_filter("All files", &["*"])
+            .blocking_pick_file()
+    };
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    let into = paths::root().join("predator-disc");
+    let dir = tauri::async_runtime::spawn_blocking(move || disc::predator(&path, &into))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(Some(dir.to_string_lossy().into()))
+}
+
+/// RecompLauncher (the release's recomplauncher.json) takes over updating: with its environment set,
+/// this launcher neither checks for nor performs self-updates
+fn recomp_launcher() -> bool {
+    std::env::var("RECOMPLAUNCHER").is_ok_and(|v| v == "1")
+}
+
 #[derive(Serialize)]
 struct Updates {
-    release: net::Release,
+    /// None with RECOMPLAUNCHER=1: no update check happens at all
+    release: Option<net::Release>,
     /// the release is newer than the source here (or there is none yet)
     source: bool,
     /// a newer launcher: the launcher has the version of the release it comes in, so any newer release
@@ -166,13 +202,16 @@ struct Updates {
 
 #[tauri::command]
 async fn check_updates() -> Result<Updates, String> {
+    if recomp_launcher() {
+        return Ok(Updates { release: None, source: false, launcher: false });
+    }
     tauri::async_runtime::spawn_blocking(|| {
         let release = net::latest_release()?;
         let here = paths::current_source().map(|s| s.version);
         Ok(Updates {
             source: here.as_deref().map_or(true, |h| paths::newer(&release.version, h)),
             launcher: paths::newer(&release.version, env!("CARGO_PKG_VERSION")),
-            release,
+            release: Some(release),
         })
     })
     .await
@@ -378,6 +417,9 @@ const LAUNCHER_IN_SOURCE: &str = "FCI Launcher.exe";
 /// update brought it already, else from the latest release's zip, downloaded and checked like any other
 #[tauri::command]
 async fn update_launcher(app: AppHandle, tasks: State<'_, Arc<Tasks>>) -> Result<(), String> {
+    if recomp_launcher() {
+        return Err("The game runs through RecompLauncher, which updates it; this launcher does not.".into());
+    }
     if tasks.busy() {
         return Err("Wait for the build to end first.".into());
     }
@@ -548,6 +590,8 @@ fn main() {
             overview,
             check_disc,
             pick_disc,
+            pick_folder,
+            predator_disc,
             check_updates,
             start,
             cancel,

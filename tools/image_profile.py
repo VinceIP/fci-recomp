@@ -30,8 +30,13 @@ def profile_header(profile):
     if expected not in profile["replacements"]:
         raise ValueError("descriptor override missing")
     for fn, action in profile["replacements"].items():
-        if not re.fullmatch(r"sub_[0-9A-F]{8}", fn) or action[0] not in ("override", "prehook", "quarantine", "gate"):
+        kinds = ("override", "prehook", "quarantine", "gate", "site")
+        if not re.fullmatch(r"sub_[0-9A-F]{8}", fn) or action[0] not in kinds:
             raise ValueError("invalid replacement")
+        if action[0] == "site":
+            if len(action) != 4 or not all(len(pair) == 2 for pair in action[2]):
+                raise ValueError("invalid site replacement")
+            continue
         if len(action) > 2 and (action[0] not in ("prehook", "gate") or not re.fullmatch(r"[0-9A-F]{8}", action[2])):
             raise ValueError("invalid replacement hook")
     lines = [f"#define {k} 0x{v:08X}u" for k, v in values.items()]

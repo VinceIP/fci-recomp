@@ -7,8 +7,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <ctype.h>
 
 #include "recomp_types.h"
+#include "fci_image.h"
 
 /* ── RECOMP_FCI_PAK_LOG=<file>: a JSON-lines trace of pak lookups and .dat reads ─────────────────
  * The name→hash step (sub_002ACAF0) names the file the game wants; the .dat read that follows it
@@ -465,7 +467,15 @@ static int s_utility_partition; /* last dismounted cache partition (3..5) */
 static wchar_t s_save_dir[MAX_PATH];
 
 void fci_disk_init(const char *save_dir)
-{ MultiByteToWideChar(CP_UTF8, 0, save_dir, -1, s_save_dir, MAX_PATH); }
+{
+    MultiByteToWideChar(CP_UTF8, 0, save_dir, -1, s_save_dir, MAX_PATH);
+    if (strstr(FCI_TITLE_NAME, "Evolution")) { /* the stock templates' time-of-day presets (stock_missions) */
+        extern void xbox_path_set_fallback(const wchar_t *host_dir);
+        wchar_t dir[MAX_PATH];
+        swprintf_s(dir, MAX_PATH, L"%s\\fci-generated", s_save_dir);
+        xbox_path_set_fallback(dir);
+    }
+}
 
 int fci_partition_fsctl(HANDLE h, uint32_t fsctl, uint32_t *status)
 {
@@ -699,4 +709,407 @@ void fci_disk_cache_heal(const char *save_dir, uint64_t disc_time)
             WriteFile(hf, buf, len, &written, NULL);
         CloseHandle(hf);
     }
+}
+
+/* Evolution offers every map its registry names once D:\Levels\<map> exists, the Instincts ones included
+ * (shipped later as content); instincts-maps shows an Instincts install's Mnn_ folders there, unchanged. */
+static int instincts_map_name(const wchar_t *name)
+{
+    return (name[0] == L'M' || name[0] == L'm') && iswdigit(name[1]) && iswdigit(name[2]) && name[3] == L'_'
+           && name[4];
+}
+
+void xbox_path_set_overlay(const wchar_t *game_sub, const wchar_t *host_dir,
+                           int (*accept)(const wchar_t *name));
+
+void fci_instincts_maps_init(void)
+{
+    static const wchar_t *subs[] = {L"\\game\\levels", L"\\levels", L""};
+    const char *opt = getenv("RECOMP_FCI_INSTINCTS_MAPS");
+    wchar_t base[MAX_PATH], dir[MAX_PATH], *slash;
+    int found = 0;
+    if (!strstr(FCI_TITLE_NAME, "Evolution") || (opt && (!*opt || !strcmp(opt, "0"))))
+        return;
+    if (opt && _stricmp(opt, "auto")) {
+        MultiByteToWideChar(CP_UTF8, 0, opt, -1, base, MAX_PATH);
+    } else { /* auto: the Instincts install beside this one, as the release and the launcher place them */
+        GetModuleFileNameW(NULL, base, MAX_PATH);
+        for (int up = 0; up < 2 && (slash = wcsrchr(base, L'\\')) != NULL; up++)
+            *slash = L'\0';
+        wcscat_s(base, MAX_PATH, L"\\FarCryInstincts");
+    }
+    for (size_t i = 0; i < sizeof subs / sizeof subs[0]; i++) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h;
+        swprintf_s(dir, MAX_PATH, L"%s%s\\M*", base, subs[i]);
+        if ((h = FindFirstFileW(dir, &fd)) == INVALID_HANDLE_VALUE)
+            continue;
+        do
+            found += (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && instincts_map_name(fd.cFileName);
+        while (FindNextFileW(h, &fd));
+        FindClose(h);
+        if (found) {
+            swprintf_s(dir, MAX_PATH, L"%s%s", base, subs[i]);
+            xbox_path_set_overlay(L"Levels", dir, instincts_map_name);
+            fprintf(stderr, "[FCI] Instincts multiplayer maps: %d from %ls\n", found, dir);
+            return;
+        }
+    }
+    if (opt && _stricmp(opt, "auto"))
+        fprintf(stderr, "[FCI] instincts-maps: no Instincts levels (Mnn_ folders) under %s\n", opt);
+}
+
+/* Evolution's editor mounts farcryed.dat, which holds every MET_ template's level pak, and reads a map's
+ * template files from it before the template pak itself; mounting the shipped multiplayer levels' paks beside
+ * it lets a map built on one of them load (backlog 100). Called where the editor has just opened farcryed.dat. */
+typedef void (*recomp_func_t)(void);
+extern recomp_func_t recomp_lookup(uint32_t va);
+
+/* call a lifted thiscall function with a string argument (copied below the stack, between the callee's frame
+ * and ours) and one more dword; the caller's registers are kept. Returns eax. */
+static uint32_t guest_call_str(uint32_t va, uint32_t this_, const char *text, uint32_t arg2)
+{
+    const uint32_t sp = g_esp, a = g_eax, c = g_ecx, d = g_edx, b = g_ebx, si = g_esi, di = g_edi;
+    const uint32_t str = (g_esp - 0x100) & ~3u;
+    recomp_func_t fn = recomp_lookup(va);
+    uint32_t result;
+    if (!fn || strlen(text) >= 0xC0)
+        return 0;
+    memcpy((void *)XBOX_PTR(str), text, strlen(text) + 1);
+    g_esp = str - 16;
+    g_esp -= 4, MEM32(g_esp) = arg2;
+    g_esp -= 4, MEM32(g_esp) = str;
+    g_esp -= 4, MEM32(g_esp) = 0xFE0F0000u; /* a return address no code has: the lifted ret pops it */
+    g_ecx = this_;
+    fn();
+    result = g_eax;
+    g_esp = sp;
+    g_eax = a, g_ecx = c, g_edx = d, g_ebx = b, g_esi = si, g_edi = di;
+    return result;
+}
+
+#define FS_OBJECT                                                                                            \
+    0x00679708u /* the file system (sub_00180CC0 returns it): archive slots, +0x80 current, +0x88 */
+static uint32_t s_stock_paks[64];
+static int s_stock_count;
+
+static int stock_open(const char *name)
+{
+    char path[160];
+    uint32_t pak;
+    snprintf(path, sizeof path, "D:\\Levels\\%s\\%s.dat", name, name);
+    /* sub_00181640 opens an archive: (path, flags 0 as sub_0007AB40 passes) */
+    pak = guest_call_str(0x00181640, MEM32(FS_OBJECT), path, 0);
+    if (pak && s_stock_count < 64)
+        s_stock_paks[s_stock_count++] = pak;
+    return pak != 0;
+}
+
+/* The template loader (sub_0007AB40) opens levels\<template>\<template>.dat, reads its missions from the
+ * current archive, then closes it. Opening a stock pak that is already open returns it without making it
+ * current, and the close would free it: so it becomes current here, and the close puts the previous one back. */
+static uint32_t s_borrowed, s_saved_current, s_saved_flag;
+
+void fci_template_opened(uint32_t pak)
+{
+    const uint32_t fs = MEM32(FS_OBJECT);
+    for (int i = 0; pak && fs && i < s_stock_count; i++)
+        if (s_stock_paks[i] == pak) {
+            s_borrowed = pak;
+            s_saved_current = MEM32(fs + 0x80);
+            s_saved_flag = MEM8(fs + 0x88);
+            MEM32(fs + 0x80) = pak;
+            MEM8(fs + 0x88) = 1;
+            return;
+        }
+}
+
+int fci_template_closing(uint32_t pak)
+{
+    const uint32_t fs = MEM32(FS_OBJECT);
+    if (!pak || pak != s_borrowed)
+        return 0;
+    MEM32(fs + 0x80) = s_saved_current;
+    MEM8(fs + 0x88) = (uint8_t)s_saved_flag;
+    s_borrowed = 0;
+    return 1; /* skip the close: the stock pak stays open */
+}
+
+/* the stock levels opened beside farcryed.dat: folder name and host folder, for reading their own files */
+static struct stock_level {
+    char name[64];
+    wchar_t dir[MAX_PATH];
+    int biome; /* -2 unknown, -1 none, else the editor's biome table index */
+} s_stock_levels[64];
+static int s_stock_level_count;
+
+static uint32_t crc32_text(const char *s)
+{
+    uint32_t c = 0xFFFFFFFFu;
+    for (; *s; s++) {
+        c ^= (uint8_t)*s;
+        for (int k = 0; k < 8; k++)
+            c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+/* one file of the pak <dir>\<stem>.dat/.fat (entries by CRC-32 of the file's lower-case game path, key),
+ * malloc'd and NUL-terminated; NULL when absent */
+static char *pak_read(const wchar_t *dir, const char *stem, const char *key)
+{
+    wchar_t path[MAX_PATH];
+    uint8_t *fat = NULL;
+    char *data = NULL;
+    DWORD got;
+    HANDLE h;
+    uint32_t i, n, hash = crc32_text(key), fat_size;
+    swprintf_s(path, MAX_PATH, L"%s\\%hs.fat", dir, stem);
+    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return NULL;
+    fat_size = GetFileSize(h, NULL);
+    if (fat_size >= 8 && fat_size < (1u << 24) && (fat = malloc(fat_size)) != NULL
+        && (!ReadFile(h, fat, fat_size, &got, NULL) || got != fat_size)) {
+        free(fat);
+        fat = NULL;
+    }
+    CloseHandle(h);
+    if (!fat)
+        return NULL;
+    memcpy(&n, fat + 4, 4);
+    for (i = 0; i < n && 8 + 12 * (i + 1) <= fat_size; i++) {
+        uint32_t e[3];
+        memcpy(e, fat + 8 + 12 * i, 12);
+        if (e[2] != hash || e[1] >= (1u << 24))
+            continue;
+        swprintf_s(path, MAX_PATH, L"%s\\%hs.dat", dir, stem);
+        h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER at;
+            at.QuadPart = e[0];
+            if ((data = malloc(e[1] + 1)) != NULL && SetFilePointerEx(h, at, NULL, FILE_BEGIN)
+                && ReadFile(h, data, e[1], &got, NULL) && got == e[1]) {
+                data[e[1]] = 0;
+            } else {
+                free(data);
+                data = NULL;
+            }
+            CloseHandle(h);
+        }
+        break;
+    }
+    free(fat);
+    return data;
+}
+
+static char *stock_read(const struct stock_level *lv, const char *file)
+{
+    char key[160], lower[64];
+    size_t i;
+    for (i = 0; lv->name[i] && i < sizeof lower - 1; i++)
+        lower[i] = (char)tolower((unsigned char)lv->name[i]);
+    lower[i] = 0;
+    snprintf(key, sizeof key, "\\levels\\%s\\%s", lower, file);
+    for (i = 0; key[i]; i++)
+        key[i] = (char)tolower((unsigned char)key[i]);
+    return pak_read(lv->dir, lower, key);
+}
+
+static struct stock_level *stock_find(const char *name)
+{
+    for (int i = 0; i < s_stock_level_count; i++)
+        if (!_stricmp(s_stock_levels[i].name, name))
+            return &s_stock_levels[i];
+    return NULL;
+}
+
+/* The editor picks its terrain paint textures by the template's biome, testing the level name for MET_Beach,
+ * MET_Jungle, MET_Swamp and MET_Forest (sub_00088F60..sub_00088FF0, table 0x64C158). A stock level's biome
+ * is the one its own terrain detail textures name most (leveldata.xml); none named counts as Beach. */
+static int stock_biome(struct stock_level *lv)
+{
+    static const char *words[4] = {"beach", "jungle", "swamp", "forest"};
+    int count[4] = {0}, best = 0;
+    char *xml, *p;
+    if (lv->biome != -2)
+        return lv->biome;
+    lv->biome = 0;
+    if ((xml = stock_read(lv, "leveldata.xml")) == NULL)
+        return lv->biome;
+    for (p = xml; *p; p++)
+        *p = (char)tolower((unsigned char)*p);
+    for (p = strstr(xml, "detailtexture=\""); p; p = strstr(p + 1, "detailtexture=\"")) {
+        char *end = strchr(p + 15, '"');
+        if (!end)
+            break;
+        for (int k = 0; k < 4; k++) {
+            char *w = strstr(p + 15, words[k]);
+            if (w && w < end)
+                count[k]++;
+        }
+    }
+    free(xml);
+    for (int k = 1; k < 4; k++)
+        if (count[k] > count[best])
+            best = k;
+    lv->biome = best;
+    fprintf(stderr, "[FCI] stock templates: %s counts as %s\n", lv->name, words[best]);
+    return lv->biome;
+}
+
+/* gate for the four biome tests: (std::string *name), cdecl; a stock level answers by its own biome */
+static int biome_gate(int k)
+{
+    const uint32_t s = MEM32(g_esp + 4);
+    const uint32_t text
+            = MEM32(s + 0x18) >= 0x10 ? MEM32(s + 4) : s + 4; /* std::string: heap past 15 chars */
+    char name[64];
+    struct stock_level *lv;
+    uint32_t i;
+    for (i = 0; i < sizeof name - 1 && MEM8(text + i); i++)
+        name[i] = (char)MEM8(text + i);
+    name[i] = 0;
+    if ((lv = stock_find(name)) == NULL)
+        return 0;
+    g_eax = stock_biome(lv) == k;
+    g_esp += 4; /* ret */
+    return 1;
+}
+
+int fci_gate_00088F60(void) { return biome_gate(0); }
+int fci_gate_00088F90(void) { return biome_gate(1); }
+int fci_gate_00088FC0(void) { return biome_gate(2); }
+int fci_gate_00088FF0(void) { return biome_gate(3); }
+
+/* The editor's template loader reads four time-of-day presets, levels\<template>\mission_{sunrise,daytime,
+ * sunset,nightime}.xml, and a missing one is fatal (its error screen halts); a stock level has none. They are
+ * made here from the biome's MET_<biome>_Military preset (Editor equip pack, weapons, map fence) with the
+ * level's own environment and script, into <save>\fci-generated, which the path layer falls back to. */
+static const char *text_between(const char *s, const char *from, const char *to, size_t *len)
+{
+    const char *a = strstr(s, from), *b = a ? strstr(a, to) : NULL;
+    if (!b)
+        return NULL;
+    *len = (size_t)(b + strlen(to) - a);
+    return a;
+}
+
+static void stock_missions(struct stock_level *lv)
+{
+    static const char *tods[4] = {"sunrise", "daytime", "sunset", "nightime"};
+    static const char *biomes[4] = {"beach", "jungle", "swamp", "forest"};
+    static const char *own[] = {"mission_ffa.xml", "mission_tdm.xml", "mission_ctf.xml", "mission_sas.xml"};
+    extern BOOL xbox_translate_path(const char *xbox_path, WCHAR *host_path_buf, DWORD buf_size);
+    wchar_t game[MAX_PATH], path[MAX_PATH], *slash;
+    char lower[64], *mission = NULL;
+    size_t i;
+    if (!s_save_dir[0] || !xbox_translate_path("D:\\farcryed.fat", game, MAX_PATH)
+        || (slash = wcsrchr(game, L'\\')) == NULL)
+        return;
+    *slash = 0;
+    for (i = 0; lv->name[i] && i < sizeof lower - 1; i++)
+        lower[i] = (char)tolower((unsigned char)lv->name[i]);
+    lower[i] = 0;
+    for (i = 0; i < sizeof own / sizeof own[0] && !mission; i++)
+        mission = stock_read(lv, own[i]);
+    if (!mission)
+        return;
+    for (int t = 0; t < 4; t++) {
+        char key[128], *preset;
+        const char *env, *penv, *script, *pscript, *end, *pend;
+        size_t env_len = 0, penv_len = 0;
+        FILE *f;
+        swprintf_s(path, MAX_PATH, L"%s\\fci-generated\\levels\\%hs\\mission_%hs.xml", s_save_dir, lower,
+                   tods[t]);
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
+            continue; /* made by an earlier start */
+        snprintf(key, sizeof key, "\\levels\\met_%s_military\\mission_%s.xml", biomes[stock_biome(lv)],
+                 tods[t]);
+        preset = pak_read(game, "farcryed", key);
+        penv = preset ? text_between(preset, "<Environment>", "</Environment>", &penv_len) : NULL;
+        env = text_between(mission, "<Environment>", "</Environment>", &env_len);
+        script = preset ? strstr(preset, " Script=\"") : NULL;
+        pscript = strstr(mission, " Script=\"");
+        end = script ? strchr(script + 9, '"') : NULL;
+        pend = pscript ? strchr(pscript + 9, '"') : NULL;
+        if (!penv || !env || !end || !pend || end > penv) {
+            fprintf(stderr, "[FCI] stock templates: no %s preset for %s\n", tods[t], lv->name);
+            free(preset);
+            continue;
+        }
+        for (wchar_t *p = path + wcslen(s_save_dir) + 1; (p = wcschr(p, L'\\')) != NULL; p++) {
+            *p = 0;
+            CreateDirectoryW(path, NULL);
+            *p = L'\\';
+        }
+        if (!_wfopen_s(&f, path, L"wb") && f) {
+            fwrite(preset, 1, (size_t)(script - preset), f);     /* the preset up to its script */
+            fwrite(pscript, 1, (size_t)(pend + 1 - pscript), f); /* the level's script */
+            fwrite(end + 1, 1, (size_t)(penv - end - 1), f);     /* the preset up to its environment */
+            fwrite(env, 1, env_len, f);                          /* the level's environment */
+            fputs(penv + penv_len, f);                           /* the rest of the preset */
+            fclose(f);
+        }
+        free(preset);
+    }
+    free(mission);
+}
+
+static int stock_scan(const wchar_t *dir, int *opened)
+{
+    WIN32_FIND_DATAW fd;
+    wchar_t pattern[MAX_PATH];
+    HANDLE h;
+    int seen = 0;
+    swprintf_s(pattern, MAX_PATH, L"%s\\M*", dir);
+    if ((h = FindFirstFileW(pattern, &fd)) == INVALID_HANDLE_VALUE)
+        return 0;
+    do {
+        char name[64];
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !instincts_map_name(fd.cFileName)
+            || !WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, sizeof name, NULL, NULL))
+            continue;
+        seen++;
+        if (stock_open(name)) {
+            (*opened)++;
+            if (s_stock_level_count < 64) {
+                struct stock_level *lv = &s_stock_levels[s_stock_level_count++];
+                strcpy_s(lv->name, sizeof lv->name, name);
+                swprintf_s(lv->dir, MAX_PATH, L"%s\\%s", dir, fd.cFileName);
+                lv->biome = -2;
+                stock_missions(lv);
+            }
+        } else
+            fprintf(stderr, "[FCI] stock templates: %s did not open\n", name);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return seen;
+}
+
+void fci_stock_templates_mount(void)
+{
+    extern BOOL xbox_translate_path(const char *xbox_path, WCHAR *host_path_buf, DWORD buf_size);
+    static int done;
+    wchar_t levels[MAX_PATH];
+    int seen = 0, opened = 0;
+    if (done) /* the editor reopens farcryed.dat after a map; the paks stay open */
+        return;
+    done = 1;
+    /* the disc's own levels only: the Instincts ones (instincts-maps) are untested here, and the file
+     * system has 32 archive slots */
+    if (xbox_translate_path("D:\\Levels", levels, MAX_PATH))
+        seen += stock_scan(levels, &opened);
+    fprintf(stderr, "[FCI] stock templates: %d of %d level paks opened beside farcryed.dat\n", opened, seen);
+}
+
+/* RECOMP_FCI_NEW_MAP_TEMPLATE=<level> (debugging): a new map takes that level as its template whatever the
+ * picker chose; called with the template name std::string sub_00089160 has just built */
+void fci_new_map_template(uint32_t name_string)
+{
+    const char *t = getenv("RECOMP_FCI_NEW_MAP_TEMPLATE");
+    if (!t || !*t)
+        return;
+    guest_call_str(0x000436D0, name_string, t, (uint32_t)strlen(t)); /* std::string::assign(text, length) */
+    fprintf(stderr, "[FCI] new map template: %s\n", t);
 }

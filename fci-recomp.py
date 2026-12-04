@@ -40,7 +40,7 @@ import sys
 import time
 import traceback
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 REPO = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPO / "tools"))
 import events  # noqa: E402
@@ -61,9 +61,19 @@ def plan(*keys):
     return list(keys)
 
 
-def step(keys, key, suffix=""):
+PLAN_TEXT = {}  # step key -> text, from plan_steps
+
+
+def plan_steps(steps):
+    """a plan from explicit (key, text, weight) steps: one progress range across all of them"""
+    events.emit("plan", steps=[{"key": k, "text": t, "weight": w} for k, t, w in steps])
+    PLAN_TEXT.update((k, t) for k, t, _ in steps)
+    return [k for k, _, _ in steps]
+
+
+def step(keys, key, text=None, suffix=""):
     """print and announce one step of the plan"""
-    text = STEPS[key][0] + suffix
+    text = (text if text is not None else PLAN_TEXT.get(key) or STEPS[key][0]) + suffix
     print(f"{keys.index(key) + 1}/{len(keys)} {text}")
     events.emit("step", key=key, text=text)
 
@@ -171,6 +181,7 @@ def copy_game(source, title, game):
         print(f"This is not the supported {title.name} release (title {title.title_id}):")
         for p in problems[:20]:
             print("  " + p)
+        events.wrong_input("disc", "; ".join(problems[:3]))
         raise SystemExit(1)
     partial = game.with_name(game.name + ".partial")
     if partial.exists():
@@ -252,10 +263,31 @@ def install_ini(title, install):
         (install / "fci.ini").write_text(text, encoding="utf-8")
 
 
-def build_parts(keys, parts, title, install, work, a):
-    """the steps after the disc: tools, lift, build"""
-    step(keys, "tools")
-    tc, deps_root = find_tools(work)
+def nothing_to_do(parts, title, install, work, tc):
+    """setup would redo nothing: the game files, the lifts and the builds are all up to date, and the
+    executable and fci.ini are in place"""
+    import build
+    import lift
+
+    if not (install / "fci.ini").exists() or not (install / title.game_exe).exists():
+        return False
+    if not (install / "game" / "default.xbe").exists():
+        return False
+    for part in parts:
+        image = IMAGES[part]
+        lifted = parts_dir(work, title, "lift", image)
+        if not lift.current(image, title, lifted):
+            return False
+        if not build.current(parts_dir(work, title, "build", image), lifted, tc):
+            return False
+    return True
+
+
+def build_parts(keys, parts, title, install, work, a, tc=None, deps_root=None):
+    """the steps after the disc: tools, lift, build (tc and deps_root when the tools step already ran)"""
+    if tc is None:
+        step(keys, "tools")
+        tc, deps_root = find_tools(work)
     step(keys, "lift", " (the game and the map editor side by side)" if len(parts) > 1 else "")
     translate(parts, title, install, work, deps_root)
     step(keys, "build")
@@ -264,20 +296,93 @@ def build_parts(keys, parts, title, install, work, a):
     install_ini(title, install)
 
 
+SLOTS = (("disc1", "instincts"), ("disc2", "evolution"))  # the release's two games, by their disc slot
+
+
+def setup_jobs(a):
+    """the discs setup is given, opened and checked: --disc1/--disc2 (recomplauncher.json's slots, one
+    game each) and/or the plain disc; one job per title, in slot order"""
+    jobs = {}
+
+    def take(slot, path, expected=None):
+        try:
+            source, title = open_disc(path)
+        except SystemExit as e:
+            events.wrong_input(slot, str(e.code).removeprefix("error: ") if isinstance(e.code, str) else "not a disc")
+            raise
+        if expected is not None and title.key != expected:
+            want = titles.TITLES[expected].name
+            events.wrong_input(slot, f"this is {title.name}; {slot} is for {want}")
+            raise SystemExit(f"error: {slot} is for {want}, this disc is {title.name}")
+        if title.key in jobs:
+            print(f"  {title.name} is already in the list; the second copy is skipped")
+            return
+        jobs[title.key] = (source, title)
+
+    for slot, key in SLOTS:
+        path = getattr(a, slot, None)
+        # a launcher that leaves an unpicked input's placeholder in place: that slot is empty
+        if path and not path.startswith("{input:"):
+            take(slot, path, key)
+    if a.disc:
+        take("disc", a.disc)
+    if not jobs:
+        raise SystemExit("error: give a disc: a disc path, or --disc1 and/or --disc2")
+    return list(jobs.values())
+
+
+def all_current(info, work, tc):
+    """every given title is built and up to date (info: (parts, title, install, source) per title)"""
+    return all(nothing_to_do(parts, title, install, work, tc) for parts, title, install, _ in info)
+
+
 def setup(a):
     started = time.time()
     check_python()
-    source, title = open_disc(a.disc)
-    print(title.name)
-    install, work = Path(a.install or REPO / title.install).resolve(), Path(a.work).resolve()
-    preflight(work, install, 2 if a.editor else 1)
-    install.mkdir(parents=True, exist_ok=True)
-    keys = plan("disc", "tools", "lift", "build")
-    step(keys, "disc")
-    copy_game(source, title, install / "game")
-    build_parts(keys, ["game", "editor"] if a.editor else ["game"], title, install, work, a)
+    jobs = setup_jobs(a)  # (source, title) per disc, in slot order
+    work = Path(a.work).resolve()
+    info = []
+    for source, title in jobs:
+        install = Path(a.install or REPO / title.install).resolve()
+        parts = ["game", "editor"] if a.editor else ["game"]
+        info.append((parts, title, install, source))
+    # one disc keeps the plain steps (disc, tools, lift, build); two number theirs and name the game
+    many = len(info) > 1
+
+    def own(key, i, title):
+        text, weight = STEPS[key]
+        return (f"{key}{i}", f"{text}: {title.name}", weight) if many else (key, text, weight)
+
+    steps = [own("disc", i, title) for i, (_, title, _, _) in enumerate(info, 1)]
+    steps.append(("tools", STEPS["tools"][0], STEPS["tools"][1]))
+    for i, (_, title, _, _) in enumerate(info, 1):
+        steps += [own("lift", i, title), own("build", i, title)]
+    keys = plan_steps(steps)
+    for i, (parts, title, install, source) in enumerate(info, 1):
+        step(keys, f"disc{i if many else ''}")
+        print(title.name)
+        preflight(work, install, len(parts))
+        install.mkdir(parents=True, exist_ok=True)
+        copy_game(source, title, install / "game")
+    step(keys, "tools")
+    tc, deps_root = find_tools(work)
+    if events.recomp and all_current(info, work, tc):
+        events.already_built()
+        print("Nothing to do: the games are built and up to date.")
+        return
+    for i, (parts, title, install, _) in enumerate(info, 1):
+        both = " (the game and the map editor side by side)" if len(parts) > 1 else ""
+        step(keys, f"lift{i if many else ''}", suffix=both)
+        translate(parts, title, install, work, deps_root)
+        step(keys, f"build{i if many else ''}")
+        for part in parts:
+            compile_part(part, title, install, work, a.jobs, tc, deps_root)
+        install_ini(title, install)
     minutes = (time.time() - started) / 60
-    print(f"Done in {minutes:.0f} minutes. Start {install / title.game_exe}; settings are in {install / 'fci.ini'}.")
+    for _, title, install, _ in info:
+        print(
+            f"Done in {minutes:.0f} minutes. Start {install / title.game_exe}; settings are in {install / 'fci.ini'}."
+        )
     events.emit("done", minutes=round(minutes))
     if not a.editor:
         print("The map editor is not built; run BuildEditor.cmd (or: fci-recomp.py editor) to add it.")
@@ -372,7 +477,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="action", required=True)
     s = sub.add_parser("setup", help="check the disc, recompile and build the game, install it")
-    s.add_argument("disc")
+    s.add_argument("disc", nargs="?")
+    s.add_argument("--disc1", help="the Far Cry Instincts disc (recomplauncher.json's disc1)")
+    s.add_argument("--disc2", help="the Far Cry Instincts Evolution disc (recomplauncher.json's disc2)")
     s.add_argument("--editor", action="store_true")
     e = sub.add_parser("editor", help="build the map editor for a game set up earlier")
     e.add_argument("disc", nargs="?")
@@ -388,7 +495,7 @@ def main():
     t.add_argument("--install", action="append")
     t.add_argument("--work", default=str(REPO / "build"))
     a = ap.parse_args()
-    events.enabled = getattr(a, "events", False)
+    events.enabled = getattr(a, "events", False) or events.recomp
     try:
         {"setup": setup, "editor": editor, "update": update, "status": status}[a.action](a)
     except SystemExit as e:

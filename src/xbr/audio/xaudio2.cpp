@@ -10,6 +10,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -29,6 +32,35 @@ struct EngineWatch final : IXAudio2EngineCallback {
     void STDMETHODCALLTYPE OnProcessingPassStart() override {}
     void STDMETHODCALLTYPE OnProcessingPassEnd() override {}
     void STDMETHODCALLTYPE OnCriticalError(HRESULT) override { failed = true; }
+};
+
+// RECOMP_FCI_AUDIO_DUMP=<file.wav>: the mix as the player hears it (32-bit float), up to 10 minutes, so an
+// audio change can be measured from a run
+struct Dump {
+    FILE* f = nullptr;
+    uint32_t frames = 0;
+    Dump() {
+        const char* p = std::getenv("RECOMP_FCI_AUDIO_DUMP");
+        if (p && *p && (f = std::fopen(p, "wb"))) Header();
+    }
+    void Header() {
+        uint32_t data = frames * 8;
+        uint8_t h[44];
+        auto put = [&](int at, uint32_t v, int n) { std::memcpy(h + at, &v, n); };
+        std::memcpy(h, "RIFF", 4), put(4, 36 + data, 4), std::memcpy(h + 8, "WAVEfmt ", 8), put(16, 16, 4);
+        put(20, 3, 2), put(22, 2, 2), put(24, kRate, 4), put(28, kRate * 8, 4), put(32, 8, 2), put(34, 32, 2);
+        std::memcpy(h + 36, "data", 4), put(40, data, 4);
+        std::fseek(f, 0, SEEK_SET);
+        std::fwrite(h, 1, sizeof h, f);
+        std::fseek(f, 0, SEEK_END);
+        std::fflush(f);
+    }
+    void Add(const float* b, uint32_t n) {
+        if (!f || frames >= kRate * 600) return;
+        std::fwrite(b, 8, n, f);
+        frames += n;
+        if (frames % kRate < n) Header();  // sizes kept current: the process may end at any time
+    }
 };
 
 struct Output {
@@ -69,6 +101,7 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         EngineWatch watch;
         Output out;
+        Dump dump;
         bool warned = false;
         constexpr uint32_t kFrames = kRate / 100, kSlots = 4;
         std::vector<float> bufs(kSlots * kFrames * 2);
@@ -88,6 +121,7 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
             float* b = &bufs[(n % kSlots) * kFrames * 2];
             if (!out.voice) {  // no device: the mixer still runs at real time, its output dropped
                 render(b, kFrames);
+                dump.Add(b, kFrames);
                 Sleep(10);
                 continue;
             }
@@ -101,6 +135,7 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
                 std::fill(b, b + kFrames * 2, 0.0f);
             else
                 render(b, kFrames);
+            dump.Add(b, kFrames);
             XAUDIO2_BUFFER xb{};
             xb.AudioBytes = kFrames * 8;
             xb.pAudioData = reinterpret_cast<const BYTE*>(b);
